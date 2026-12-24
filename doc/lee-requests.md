@@ -1,0 +1,11 @@
+# 對 Lee 的需求
+
+leeai 開發中遇到、需要 Lee（語言、編譯器、執行時期、標準函式庫、工具鏈）提供或修正的事項。leeai 不修改 Lee 的
+repository，先以 workaround 處理，Lee 改好後再移除。
+
+| # | 需求 | 目前的 workaround | 狀態 |
+|---|---|---|---|
+| 1 | 不裝箱的浮點陣列（例如 `FloatArray`：連續的 `double`，`get`/`set`/`size`/`push`，唯一參照時就地更新，可以把指標交給 `@[extern_c]` 的 C 函數）。`Array Float` 每個元素都是一個裝箱的值，矩陣乘法在原生程式上約 160 ns／乘加（C 約 1 ns），VM 上約 4 µs | 用 `Array Float`；熱點之後以 C 核心（v0.7）處理 | 待 Lee |
+| 2 | `@[extern_c]` 能收發 `Array Float`（或 #1 的 `FloatArray`）與 `Array Nat`，讓 C 核心直接讀寫張量資料 | 尚無 | 待 Lee |
+| 3 | `lee test` 與 `lee.toml` 能指定 `--ffi` 的 C 檔，讓用到 C 核心的測試照常由 `lee test` 執行 | `test.sh` 另外以 `lee run --ffi` 執行 | 待 Lee |
+| 4 | 安裝的 `lee`（PATH 上是 0.130.0，沒有 `lee self update`）落後於 Lee 1.2.0；需要發佈新版或讓舊版能更新 | `test.sh` 讀 `LEE`，預設用 `/Users/Shared/ccc/2027/lee/target/debug/lee` | 待 Lee |
