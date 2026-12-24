@@ -1,0 +1,198 @@
+/-! Reverse-mode automatic differentiation by tracing. A computation in the
+`G` monad records every operation as a node of the IR (`Leeai.Ir`) on a
+tape and computes its value at once (define-by-run); `V s` is a node of
+shape `s`. `backward` sweeps the tape from the loss back to the leaves,
+applying each op's `Op.vjp`. The tape is also the program a backend
+compiles. -/
+import Leeai.Ir
+
+namespace Leeai
+
+instance : Inhabited Node := ⟨⟨.leaf, [], []⟩⟩
+
+structure Tape where
+  nodes : Array Node
+  vals : Array (Array Float)
+
+def Tape.empty : Tape := ⟨Array.empty, Array.empty⟩
+
+/-- A computation that records nodes on a tape. -/
+abbrev G (α : Type) : Type := Tape → α × Tape
+
+def G.pure {α : Type} (a : α) : G α := fun tp => (a, tp)
+
+def G.bind {α β : Type} (m : G α) (f : α → G β) : G β := fun tp =>
+  match m tp with
+  | (a, tp') => f a tp'
+
+instance : Monad G := ⟨G.pure, G.bind⟩
+
+/-- Run on an empty tape. -/
+def G.run {α : Type} (m : G α) : α × Tape := m Tape.empty
+
+/-- A node of shape `s` on the tape. -/
+structure V (s : Shape) where
+  id : Nat
+
+/-- Record a node; its value is `given` or computed by `Op.eval`. -/
+def G.push (op : Op) (args : List Nat) (s : Shape) (given : Option (Array Float)) : G Nat := fun tp =>
+  let shs := args.map (fun a => (tp.nodes.getD a default).shape)
+  let xs := args.map (fun a => tp.vals.getD a Array.empty)
+  let v := match given with
+    | some a => a
+    | none => op.eval s shs xs
+  (tp.nodes.size, ⟨tp.nodes.push ⟨op, args, s⟩, tp.vals.push v⟩)
+
+namespace V
+
+/-- A differentiable input (a parameter or data). -/
+def leaf {s : Shape} (t : Tensor s) : G (V s) := do
+  let i ← G.push .leaf [] s (some t.data)
+  return ⟨i⟩
+
+/-- A constant: not differentiated. -/
+def const {s : Shape} (t : Tensor s) : G (V s) := do
+  let i ← G.push .const [] s (some t.data)
+  return ⟨i⟩
+
+/-- The value of a node. -/
+def value {s : Shape} (v : V s) : G (Tensor s) := fun tp => (Ir.T s (tp.vals.getD v.id Array.empty), tp)
+
+def op1 {s : Shape} (op : Op) (a : V s) (r : Shape) : G (V r) := do
+  let i ← G.push op [a.id] r none
+  return ⟨i⟩
+
+def op2 {s t : Shape} (op : Op) (a : V s) (b : V t) (r : Shape) : G (V r) := do
+  let i ← G.push op [a.id, b.id] r none
+  return ⟨i⟩
+
+def add {s : Shape} (a b : V s) : G (V s) := op2 .add a b s
+def sub {s : Shape} (a b : V s) : G (V s) := op2 .sub a b s
+def mul {s : Shape} (a b : V s) : G (V s) := op2 .mul a b s
+def div {s : Shape} (a b : V s) : G (V s) := op2 .div a b s
+def scale {s : Shape} (c : Float) (a : V s) : G (V s) := op1 (.scale c) a s
+def addScalar {s : Shape} (c : Float) (a : V s) : G (V s) := op1 (.addScalar c) a s
+
+def unary {s : Shape} (u : Unary) (a : V s) : G (V s) := op1 (.unary u) a s
+def neg {s : Shape} (a : V s) : G (V s) := unary .neg a
+def exp {s : Shape} (a : V s) : G (V s) := unary .exp a
+def log {s : Shape} (a : V s) : G (V s) := unary .log a
+def relu {s : Shape} (a : V s) : G (V s) := unary .relu a
+def sigmoid {s : Shape} (a : V s) : G (V s) := unary .sigmoid a
+def tanh {s : Shape} (a : V s) : G (V s) := unary .tanh a
+def sqrt {s : Shape} (a : V s) : G (V s) := unary .sqrt a
+def square {s : Shape} (a : V s) : G (V s) := unary .square a
+def gelu {s : Shape} (a : V s) : G (V s) := unary .gelu a
+def silu {s : Shape} (a : V s) : G (V s) := unary .silu a
+def abs {s : Shape} (a : V s) : G (V s) := unary .abs a
+
+/-- NumPy broadcasting to shape `b`. -/
+def broadcast {s : Shape} (a : V s) (b : Shape) : G (V b) := op1 .broadcast a b
+
+/-- Sum down to shape `b` (which broadcasts to `s`). -/
+def sumTo {s : Shape} (a : V s) (b : Shape) : G (V b) := op1 .sumTo a b
+
+/-- A row vector added to every row. -/
+def addRow {m n : Nat} (a : V [m, n]) (r : V [n]) : G (V [m, n]) := do
+  let rb ← r.broadcast [m, n]
+  add a rb
+
+def matmul {m k n : Nat} (a : V [m, k]) (b : V [k, n]) : G (V [m, n]) := op2 .matmul a b [m, n]
+
+def transpose {m n : Nat} (a : V [m, n]) : G (V [n, m]) := op1 .transpose a [n, m]
+
+def permute {s : Shape} (perm : List Nat) (a : V s) : G (V (perm.map s.dim)) :=
+  op1 (.permute perm) a (perm.map s.dim)
+
+def reshape {s : Shape} (a : V s) (b : Shape) (_ : Shape.numel s = Shape.numel b) : G (V b) :=
+  op1 .reshape a b
+
+def flatten {s : Shape} (a : V s) : G (V [s.numel]) := op1 .reshape a [s.numel]
+
+/-- The sum of all elements. -/
+def sum {s : Shape} (a : V s) : G (V []) := sumTo a []
+
+def mean {s : Shape} (a : V s) : G (V []) := do
+  let t ← sum a
+  scale (1.0 / s.numel.toFloat) t
+
+def sumAxis {s : Shape} (i : Nat) (a : V s) : G (V (s.erase i)) := op1 (.sumAxis i) a (s.erase i)
+def maxAxis {s : Shape} (i : Nat) (a : V s) : G (V (s.erase i)) := op1 (.maxAxis i) a (s.erase i)
+
+def softmax {s : Shape} (a : V s) : G (V s) := op1 .softmax a s
+def logSoftmax {s : Shape} (a : V s) : G (V s) := op1 .logSoftmax a s
+
+def gatherRows {n d k : Nat} (a : V [n, d]) (ix : Ix k) : G (V [k, d]) := op1 (.gatherRows ix.data) a [k, d]
+def pick {m n : Nat} (a : V [m, n]) (ix : Ix m) : G (V [m]) := op1 (.pick ix.data) a [m]
+
+def conv2d {n c h w o kh kw : Nat} (stride pad : Nat) (x : V [n, c, h, w]) (wt : V [o, c, kh, kw]) :
+    G (V [n, o, Tensor.convOut h kh stride pad, Tensor.convOut w kw stride pad]) :=
+  op2 (.conv2d stride pad) x wt _
+
+def maxPool2d {n c h w : Nat} (k : Nat) (x : V [n, c, h, w]) : G (V [n, c, h / k, w / k]) :=
+  op1 (.maxPool2d k) x _
+
+def avgPool2d {n c h w : Nat} (k : Nat) (x : V [n, c, h, w]) : G (V [n, c, h / k, w / k]) :=
+  op1 (.avgPool2d k) x _
+
+end V
+
+/-- The adjoints of every node: what `backward` returns. -/
+structure Grads where
+  adj : Array (Array Float)
+
+/-- The gradient with respect to a node (zeros if the loss does not depend on it). -/
+def Grads.of {s : Shape} (gr : Grads) (v : V s) : Tensor s := Tensor.ofArray s (gr.adj.getD v.id Array.empty)
+
+def addInto (a b : Array Float) : Array Float := if a.isEmpty then b else a.zipWith b (· + ·)
+
+/-- One step of the backward sweep: node `i` passes its adjoint to its arguments. -/
+def backStep (tp : Tape) (adj : Array (Array Float)) (i : Nat) : Array (Array Float) :=
+  let g := adj.getD i Array.empty
+  if g.isEmpty then adj else
+  let nd := tp.nodes.getD i default
+  let shs := nd.args.map (fun a => (tp.nodes.getD a default).shape)
+  let xs := nd.args.map (fun a => tp.vals.getD a Array.empty)
+  let gs := nd.op.vjp nd.shape shs xs (tp.vals.getD i Array.empty) g
+  (List.zip nd.args gs).foldl (fun acc (p : Nat × Array Float) =>
+    acc.set! p.1 (addInto (acc.getD p.1 Array.empty) p.2)) adj
+
+/-- Reverse mode: the gradient of the scalar node `loss` with respect to
+every node before it. -/
+def backward (tp : Tape) (loss : V []) : Grads :=
+  let adj0 : Array (Array Float) := (Array.mkArray tp.nodes.size Array.empty).set! loss.id #[1.0]
+  ⟨(List.range (loss.id + 1)).reverse.foldl (backStep tp) adj0⟩
+
+/-- The value of a scalar node on a tape. -/
+def Tape.scalar (tp : Tape) (v : V []) : Float := (tp.vals.getD v.id Array.empty).getD 0 0.0
+
+/-- `f x` and its gradient. -/
+def valueAndGrad {s : Shape} (f : V s → G (V [])) (x : Tensor s) : Float × Tensor s :=
+  let ((l, xv), tp) := G.run (do
+    let xv ← V.leaf x
+    let l ← f xv
+    return (l, xv))
+  (tp.scalar l, (backward tp l).of xv)
+
+/-- `f x`. -/
+def evalAt {s : Shape} (f : V s → G (V [])) (x : Tensor s) : Float :=
+  let (l, tp) := G.run (do
+    let xv ← V.leaf x
+    f xv)
+  tp.scalar l
+
+/-- The central difference `(f(x + ε eₖ) - f(x - ε eₖ)) / 2ε` at every element. -/
+def numGrad {s : Shape} (f : V s → G (V [])) (x : Tensor s) (eps : Float) : Tensor s :=
+  Tensor.ofFn s (fun k =>
+    let up := Tensor.ofFn s (fun j => if j == k then x.flat j + eps else x.flat j)
+    let dn := Tensor.ofFn s (fun j => if j == k then x.flat j - eps else x.flat j)
+    (evalAt f up - evalAt f dn) / (2.0 * eps))
+
+/-- The largest difference between the gradient and the central
+difference, relative to `max 1 |numerical|`. -/
+def gradError {s : Shape} (f : V s → G (V [])) (x : Tensor s) : Float :=
+  let g := (valueAndGrad f x).2
+  let n := numGrad f x 1e-5
+  (Tensor.zipWith (fun a b => Float.abs (a - b) / Float.max 1.0 (Float.abs b)) g n).max
+
+end Leeai

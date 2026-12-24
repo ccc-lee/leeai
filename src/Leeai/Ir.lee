@@ -1,0 +1,242 @@
+/-! The tensor op IR. A program is an array of nodes, each an `Op` applied
+to earlier nodes, with its result shape. `Op.eval` is the reference
+semantics (the C/CPU backend: it runs the kernels of `Leeai.Tensor`) and
+`Op.vjp` the reverse-mode rule (vector–Jacobian product) of every op.
+Values are flat row-major `Array Float`s; the shapes are in the nodes. -/
+import Leeai.Tensor
+
+namespace Leeai
+
+/-- Elementwise functions. -/
+inductive Unary where
+  | neg | exp | log | relu | sigmoid | tanh | sqrt | square | gelu | silu | abs
+
+namespace Unary
+
+/-- `0.5 x (1 + tanh(√(2/π) (x + 0.044715 x³)))` (the tanh form, as GPT-2). -/
+def geluF (x : Float) : Float :=
+  0.5 * x * (1.0 + Float.tanh (0.7978845608028654 * (x + 0.044715 * x * x * x)))
+
+def geluD (x : Float) : Float :=
+  let u := 0.7978845608028654 * (x + 0.044715 * x * x * x)
+  let t := Float.tanh u
+  0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * 0.7978845608028654 * (1.0 + 3.0 * 0.044715 * x * x)
+
+def f : Unary → Float → Float
+  | .neg, x => -x
+  | .exp, x => Float.exp x
+  | .log, x => Float.log x
+  | .relu, x => Tensor.relu x
+  | .sigmoid, x => Tensor.sigmoid x
+  | .tanh, x => Float.tanh x
+  | .sqrt, x => Float.sqrt x
+  | .square, x => x * x
+  | .gelu, x => geluF x
+  | .silu, x => x * Tensor.sigmoid x
+  | .abs, x => Float.abs x
+
+/-- The derivative at input `x` with output `y`. -/
+def d : Unary → Float → Float → Float
+  | .neg, _, _ => -1.0
+  | .exp, _, y => y
+  | .log, x, _ => 1.0 / x
+  | .relu, x, _ => if Float.lt 0.0 x then 1.0 else 0.0
+  | .sigmoid, _, y => y * (1.0 - y)
+  | .tanh, _, y => 1.0 - y * y
+  | .sqrt, _, y => 0.5 / y
+  | .square, x, _ => 2.0 * x
+  | .gelu, x, _ => geluD x
+  | .silu, x, _ => let s := Tensor.sigmoid x; s + x * s * (1.0 - s)
+  | .abs, x, _ => if Float.lt x 0.0 then -1.0 else if Float.lt 0.0 x then 1.0 else 0.0
+
+def name : Unary → String
+  | .neg => "neg" | .exp => "exp" | .log => "log" | .relu => "relu" | .sigmoid => "sigmoid"
+  | .tanh => "tanh" | .sqrt => "sqrt" | .square => "square" | .gelu => "gelu" | .silu => "silu"
+  | .abs => "abs"
+
+end Unary
+
+inductive Op where
+  /-- A value given from outside: a parameter or an input. -/
+  | leaf
+  /-- A constant (not differentiated). -/
+  | const
+  | add | sub | mul | div
+  | scale (c : Float)
+  | addScalar (c : Float)
+  | unary (u : Unary)
+  /-- NumPy broadcasting of the argument to the node's shape. -/
+  | broadcast
+  /-- Sum the argument down to the node's shape (the adjoint of `broadcast`). -/
+  | sumTo
+  | matmul
+  | transpose
+  | permute (perm : List Nat)
+  /-- The same elements in the node's shape. -/
+  | reshape
+  | sumAxis (i : Nat)
+  | maxAxis (i : Nat)
+  /-- Over the last axis. -/
+  | softmax
+  | logSoftmax
+  | gatherRows (ix : Array Nat)
+  | pick (ix : Array Nat)
+  | conv2d (stride pad : Nat)
+  | maxPool2d (k : Nat)
+  | avgPool2d (k : Nat)
+
+def Op.name : Op → String
+  | .leaf => "leaf" | .const => "const" | .add => "add" | .sub => "sub" | .mul => "mul"
+  | .div => "div" | .scale c => s!"scale {c}" | .addScalar c => s!"addScalar {c}"
+  | .unary u => u.name | .broadcast => "broadcast" | .sumTo => "sumTo" | .matmul => "matmul"
+  | .transpose => "transpose" | .permute p => s!"permute {p}" | .reshape => "reshape"
+  | .sumAxis i => s!"sumAxis {i}" | .maxAxis i => s!"maxAxis {i}" | .softmax => "softmax"
+  | .logSoftmax => "logSoftmax" | .gatherRows _ => "gatherRows" | .pick _ => "pick"
+  | .conv2d s p => s!"conv2d {s} {p}" | .maxPool2d k => s!"maxPool2d {k}"
+  | .avgPool2d k => s!"avgPool2d {k}"
+
+structure Node where
+  op : Op
+  args : List Nat
+  shape : Shape
+
+namespace Ir
+
+/-- A flat array seen as a tensor of shape `s` (the caller knows the size). -/
+def T (s : Shape) (a : Array Float) : Tensor s := ⟨a⟩
+
+def d (s : Shape) (i : Nat) : Nat := s.getD i 0
+
+def zipA (f : Float → Float → Float) (a b : Array Float) : Array Float := a.zipWith b f
+
+/-- The inverse of a permutation. -/
+def invPerm (p : List Nat) : List Nat :=
+  (List.range p.length).map (fun i => (p.indexOf? i).getD 0)
+
+/-- The gradient of `avgPool2d`. -/
+def avgPoolGrad (n c h w k : Nat) (g : Array Float) : Array Float :=
+  let oh := h / k
+  let ow := w / k
+  let kk := (k * k).toFloat
+  (Array.range (n * c * h * w)).map (fun p =>
+    let j := p % w
+    let i := (p / w) % h
+    let bc := p / (w * h)
+    if i / k < oh ∧ j / k < ow then g.getD ((bc * oh + i / k) * ow + j / k) 0.0 / kk else 0.0)
+
+/-- Row-wise rule for softmax: `dx = y (g - Σ g y)`. -/
+def softmaxBack (dl : Nat) (y g : Array Float) : Array Float :=
+  (Array.range y.size).map (fun k =>
+    let r := k / dl
+    let s := (List.range dl).foldl (fun acc j => acc + g.getD (r * dl + j) 0.0 * y.getD (r * dl + j) 0.0) 0.0
+    y.getD k 0.0 * (g.getD k 0.0 - s))
+
+/-- Row-wise rule for log-softmax: `dx = g - exp(y) Σ g`. -/
+def logSoftmaxBack (dl : Nat) (y g : Array Float) : Array Float :=
+  (Array.range y.size).map (fun k =>
+    let r := k / dl
+    let s := (List.range dl).foldl (fun acc j => acc + g.getD (r * dl + j) 0.0) 0.0
+    g.getD k 0.0 - Float.exp (y.getD k 0.0) * s)
+
+/-- The gradient of `maxAxis`: to the first maximum along the axis. -/
+def maxAxisBack (s : Shape) (i : Nat) (x y g : Array Float) : Array Float := Id.run do
+  let (o, dd, n) := Tensor.split3 s i
+  let mut r : Array Float := Array.mkArray x.size 0.0
+  for a in List.range o do
+    for b in List.range n do
+      let m := y.getD (a * n + b) 0.0
+      let j := ((List.range dd).find? (fun j => x.getD ((a * dd + j) * n + b) 0.0 == m)).getD 0
+      r := r.set! ((a * dd + j) * n + b) (g.getD (a * n + b) 0.0)
+  return r
+
+end Ir
+
+open Ir in
+/-- The value of `op` at a node of shape `s`, from its arguments' shapes and
+values. `leaf` and `const` have no rule: their values are given. -/
+def Op.eval (op : Op) (s : Shape) (shs : List Shape) (xs : List (Array Float)) : Array Float :=
+  let x := xs.getD 0 Array.empty
+  let y := xs.getD 1 Array.empty
+  let sx := shs.getD 0 []
+  let sy := shs.getD 1 []
+  match op with
+  | .leaf => x
+  | .const => x
+  | .add => zipA (· + ·) x y
+  | .sub => zipA (· - ·) x y
+  | .mul => zipA (· * ·) x y
+  | .div => zipA (· / ·) x y
+  | .scale c => x.map (fun v => c * v)
+  | .addScalar c => x.map (fun v => v + c)
+  | .unary u => x.map u.f
+  | .broadcast => ((T sx x).broadcast s).data
+  | .sumTo => ((T sx x).unbroadcast s).data
+  | .matmul => ((T [d sx 0, d sx 1] x).matmul (T [d sx 1, d sy 1] y)).data
+  | .transpose => ((T [d sx 0, d sx 1] x).transpose).data
+  | .permute p => ((T sx x).permute p).data
+  | .reshape => x
+  | .sumAxis i => ((T sx x).sumAxis i).data
+  | .maxAxis i => ((T sx x).maxAxis i).data
+  | .softmax => ((T sx x).softmax).data
+  | .logSoftmax => ((T sx x).logSoftmax).data
+  | .gatherRows ix => ((T [d sx 0, d sx 1] x).gatherRows (Ix.mk (k := ix.size) ix)).data
+  | .pick ix => ((T [d sx 0, d sx 1] x).pick (Ix.mk (k := d sx 0) ix)).data
+  | .conv2d st pd =>
+    (Tensor.conv2d st pd (T [d sx 0, d sx 1, d sx 2, d sx 3] x)
+      (T [d sy 0, d sx 1, d sy 2, d sy 3] y)).data
+  | .maxPool2d k => (Tensor.maxPool2d k (T [d sx 0, d sx 1, d sx 2, d sx 3] x)).data
+  | .avgPool2d k => (Tensor.avgPool2d k (T [d sx 0, d sx 1, d sx 2, d sx 3] x)).data
+
+open Ir in
+/-- The adjoints of the arguments, given the node's shape `s`, the
+arguments' shapes and values, the node's value `out` and adjoint `g`. -/
+def Op.vjp (op : Op) (s : Shape) (shs : List Shape) (xs : List (Array Float)) (out g : Array Float) :
+    List (Array Float) :=
+  let x := xs.getD 0 Array.empty
+  let y := xs.getD 1 Array.empty
+  let sx := shs.getD 0 []
+  let sy := shs.getD 1 []
+  match op with
+  | .leaf => []
+  | .const => []
+  | .add => [g, g]
+  | .sub => [g, g.map (fun v => -v)]
+  | .mul => [zipA (· * ·) g y, zipA (· * ·) g x]
+  | .div => [zipA (· / ·) g y, (Array.range g.size).map (fun k =>
+      let b := y.getD k 0.0
+      -(g.getD k 0.0) * x.getD k 0.0 / (b * b))]
+  | .scale c => [g.map (fun v => c * v)]
+  | .addScalar _ => [g]
+  | .unary u => [(Array.range g.size).map (fun k => g.getD k 0.0 * u.d (x.getD k 0.0) (out.getD k 0.0))]
+  | .broadcast => [((T s g).unbroadcast sx).data]
+  | .sumTo => [((T s g).broadcast sx).data]
+  | .matmul =>
+    let gm := T [d s 0, d s 1] g
+    [(gm.matmul (T [d sy 0, d s 1] y).transpose).data,
+     ((T [d s 0, d sx 1] x).transpose.matmul gm).data]
+  | .transpose => [((T [d s 0, d s 1] g).transpose).data]
+  | .permute p => [((T s g).permute (invPerm p)).data]
+  | .reshape => [g]
+  | .sumAxis i => [((T (sx.erase i) g).expandAxis (s := sx) i).data]
+  | .maxAxis i => [maxAxisBack sx i x out g]
+  | .softmax => [softmaxBack (Tensor.lastDim s) out g]
+  | .logSoftmax => [logSoftmaxBack (Tensor.lastDim s) out g]
+  | .gatherRows ix => [((T [ix.size, d sx 1] g).scatterAddRows (n := d sx 0) (Ix.mk ix)).data]
+  | .pick ix => [((T [d sx 0] g).unpick (n := d sx 1) (Ix.mk ix)).data]
+  | .conv2d st pd =>
+    let n := d sx 0
+    let c := d sx 1
+    let h := d sx 2
+    let w := d sx 3
+    let o := d sy 0
+    let kh := d sy 2
+    let kw := d sy 3
+    let gy := T [n, o, Tensor.convOut h kh st pd, Tensor.convOut w kw st pd] g
+    [(Tensor.conv2dGradInput st pd gy (T [o, c, kh, kw] y)).data,
+     (Tensor.conv2dGradWeight st pd (T [n, c, h, w] x) gy).data]
+  | .maxPool2d k =>
+    let sx4 := T [d sx 0, d sx 1, d sx 2, d sx 3] x
+    [(Tensor.maxPool2dGrad k sx4 (T [d sx 0, d sx 1, d sx 2 / k, d sx 3 / k] g)).data]
+  | .avgPool2d k => [avgPoolGrad (d sx 0) (d sx 1) (d sx 2) (d sx 3) k g]
+
+end Leeai

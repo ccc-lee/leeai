@@ -2,3 +2,5 @@
 import Leeai.Shape
 import Leeai.Rand
 import Leeai.Tensor
+import Leeai.Ir
+import Leeai.Autograd

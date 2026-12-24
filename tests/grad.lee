@@ -1,0 +1,110 @@
+-- Every op's gradient against the central difference: f x = Σ op(x) ⊙ r for a fixed random r.
+import Leeai
+open Leeai
+open Leeai.V
+
+def rnd (s : Shape) (seed : Nat) : Tensor s := (Tensor.randn s 1.0 (Rng.seed seed)).1
+def pos (s : Shape) (seed : Nat) : Tensor s := (Tensor.rand s 0.5 2.0 (Rng.seed seed)).1
+
+/-- Σ y ⊙ r, with r fixed. -/
+def dotR {s : Shape} (y : V s) (seed : Nat) : G (V []) := do
+  let r ← const (rnd s seed)
+  let p ← mul y r
+  sum p
+
+def ok {s : Shape} (name : String) (f : V s → G (V [])) (x : Tensor s) : String :=
+  let e := gradError f x
+  if Float.lt e 1e-5 then name ++ " ok" else name ++ " FAIL " ++ toString e
+
+def x23 := rnd [2, 3] 1
+def p23 := pos [2, 3] 2
+
+#eval IO.println (ok "add" (fun x => do dotR (← add x x) 9) x23)
+-- expect: add ok
+#eval IO.println (ok "sub" (fun x => do let c ← const p23; dotR (← sub c x) 9) x23)
+-- expect: sub ok
+#eval IO.println (ok "mul" (fun x => do dotR (← mul x x) 9) x23)
+-- expect: mul ok
+#eval IO.println (ok "div" (fun x => do let c ← const x23; dotR (← div c x) 9) p23)
+-- expect: div ok
+#eval IO.println (ok "scale" (fun x => do dotR (← scale 3.0 (← addScalar 1.0 x)) 9) x23)
+-- expect: scale ok
+#eval IO.println (ok "exp" (fun x => do dotR (← exp x) 9) x23)
+-- expect: exp ok
+#eval IO.println (ok "log" (fun x => do dotR (← log x) 9) p23)
+-- expect: log ok
+#eval IO.println (ok "relu" (fun x => do dotR (← relu x) 9) x23)
+-- expect: relu ok
+#eval IO.println (ok "sigmoid" (fun x => do dotR (← sigmoid x) 9) x23)
+-- expect: sigmoid ok
+#eval IO.println (ok "tanh" (fun x => do dotR (← tanh x) 9) x23)
+-- expect: tanh ok
+#eval IO.println (ok "sqrt" (fun x => do dotR (← sqrt x) 9) p23)
+-- expect: sqrt ok
+#eval IO.println (ok "square" (fun x => do dotR (← square x) 9) x23)
+-- expect: square ok
+#eval IO.println (ok "gelu" (fun x => do dotR (← gelu x) 9) x23)
+-- expect: gelu ok
+#eval IO.println (ok "silu" (fun x => do dotR (← silu x) 9) x23)
+-- expect: silu ok
+#eval IO.println (ok "neg" (fun x => do dotR (← neg x) 9) x23)
+-- expect: neg ok
+#eval IO.println (ok "broadcast" (fun (x : V [3]) => do dotR (← broadcast x [2, 3]) 9) (rnd [3] 4))
+-- expect: broadcast ok
+#eval IO.println (ok "broadcast col" (fun (x : V [2, 1]) => do dotR (← broadcast x [2, 3]) 9) (rnd [2, 1] 4))
+-- expect: broadcast col ok
+#eval IO.println (ok "sumTo" (fun x => do dotR (← sumTo x [3]) 9) x23)
+-- expect: sumTo ok
+#eval IO.println (ok "addRow" (fun (x : V [3]) => do let c ← const x23; dotR (← addRow c x) 9) (rnd [3] 5))
+-- expect: addRow ok
+#eval IO.println (ok "matmul left" (fun x => do let c ← const (rnd [3, 4] 6); dotR (← matmul x c) 9) x23)
+-- expect: matmul left ok
+#eval IO.println (ok "matmul right" (fun (x : V [3, 4]) => do let c ← const x23; dotR (← matmul c x) 9) (rnd [3, 4] 6))
+-- expect: matmul right ok
+#eval IO.println (ok "transpose" (fun x => do dotR (← transpose x) 9) x23)
+-- expect: transpose ok
+#eval IO.println (ok "permute" (fun (x : V [2, 3, 2]) => do dotR (← permute [2, 0, 1] x) 9) (rnd [2, 3, 2] 7))
+-- expect: permute ok
+#eval IO.println (ok "reshape" (fun x => do dotR (← reshape x [3, 2] (by decide)) 9) x23)
+-- expect: reshape ok
+#eval IO.println (ok "sumAxis" (fun x => do dotR (← sumAxis 0 x) 9) x23)
+-- expect: sumAxis ok
+#eval IO.println (ok "maxAxis" (fun x => do dotR (← maxAxis 1 x) 9) x23)
+-- expect: maxAxis ok
+#eval IO.println (ok "mean" (fun x => do let m ← mean x; scale 2.0 m) x23)
+-- expect: mean ok
+#eval IO.println (ok "softmax" (fun x => do dotR (← softmax x) 9) x23)
+-- expect: softmax ok
+#eval IO.println (ok "logSoftmax" (fun x => do dotR (← logSoftmax x) 9) x23)
+-- expect: logSoftmax ok
+#eval IO.println (ok "gatherRows" (fun (x : V [3, 2]) => do dotR (← gatherRows x (Ix.ofList 4 [2, 0, 2, 1])) 9) (rnd [3, 2] 8))
+-- expect: gatherRows ok
+#eval IO.println (ok "pick" (fun x => do dotR (← pick x (Ix.ofList 2 [2, 0])) 9) x23)
+-- expect: pick ok
+#eval IO.println (ok "conv2d input" (fun (x : V [1, 2, 4, 4]) => do
+  let w ← const (rnd [2, 2, 3, 3] 10); dotR (← conv2d 1 1 x w) 9) (rnd [1, 2, 4, 4] 11))
+-- expect: conv2d input ok
+#eval IO.println (ok "conv2d weight" (fun (w : V [2, 1, 2, 2]) => do
+  let x ← const (rnd [1, 1, 5, 5] 12); dotR (← conv2d 2 0 x w) 9) (rnd [2, 1, 2, 2] 13))
+-- expect: conv2d weight ok
+#eval IO.println (ok "maxPool2d" (fun (x : V [1, 1, 4, 4]) => do dotR (← maxPool2d 2 x) 9) (rnd [1, 1, 4, 4] 14))
+-- expect: maxPool2d ok
+#eval IO.println (ok "avgPool2d" (fun (x : V [1, 1, 4, 4]) => do dotR (← avgPool2d 2 x) 9) (rnd [1, 1, 4, 4] 14))
+-- expect: avgPool2d ok
+
+-- A composite: a two-layer network's loss, shared nodes (x used twice).
+#eval IO.println (ok "mlp" (fun (w : V [3, 4]) => do
+  let x ← const x23
+  let h ← tanh (← matmul x w)
+  let y ← matmul h (← transpose w)
+  let l ← logSoftmax (← add y x)
+  let p ← pick l (Ix.ofList 2 [1, 2])
+  let s ← sum p
+  neg s) (rnd [3, 4] 15))
+-- expect: mlp ok
+
+-- f(x) = Σ x², ∇f = 2x
+#eval IO.println ((valueAndGrad (fun x => do sum (← square x)) (Tensor.ofList [3] [1, 2, 3])).2.pretty 1)
+-- expect: [2.0, 4.0, 6.0]
+#eval IO.println (fmt (valueAndGrad (fun x => do sum (← square x)) (Tensor.ofList [3] [1, 2, 3])).1 1)
+-- expect: 14.0
