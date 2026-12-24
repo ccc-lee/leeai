@@ -1,0 +1,59 @@
+/-! Shapes of tensors: `[d₀, d₁, …]`, row-major. -/
+
+namespace Leeai
+
+abbrev Shape := List Nat
+
+namespace Shape
+
+/-- The number of elements. `@[reducible]` so that `decide` proves
+`numel [2, 3] = numel [3, 2]` for `Tensor.reshape`. -/
+@[reducible] def numel : Shape → Nat
+  | [] => 1
+  | d :: ds => d * numel ds
+
+/-- The rank. -/
+@[reducible] def rank (s : Shape) : Nat := s.length
+
+/-- The dimension at axis `i` (1 past the end). -/
+@[reducible] def dim : Shape → Nat → Nat
+  | [], _ => 1
+  | d :: _, 0 => d
+  | _ :: ds, i + 1 => dim ds i
+
+/-- The shape without axis `i`. -/
+@[reducible] def erase : Shape → Nat → Shape
+  | [], _ => []
+  | _ :: ds, 0 => ds
+  | d :: ds, i + 1 => d :: erase ds i
+
+/-- The shape with axis `i` set to `n`. -/
+@[reducible] def setDim : Shape → Nat → Nat → Shape
+  | [], _, _ => []
+  | _ :: ds, 0, n => n :: ds
+  | d :: ds, i + 1, n => d :: setDim ds i n
+
+/-- Row-major strides: `strides [2, 3, 4] = [12, 4, 1]`. -/
+def strides : Shape → List Nat
+  | [] => []
+  | _ :: ds => numel ds :: strides ds
+
+/-- The flat index of a multi-index. -/
+def flatIndex (s : Shape) (idx : List Nat) : Nat :=
+  (List.zipWith (· * ·) (strides s) idx).foldl (· + ·) 0
+
+/-- The multi-index of a flat index. -/
+def unflatten (s : Shape) (k : Nat) : List Nat :=
+  List.zipWith (fun st d => if st == 0 || d == 0 then 0 else (k / st) % d) (strides s) s
+
+/-- NumPy broadcasting from `a` to `b`, aligned at the right: every axis of
+`a` is 1 or equal to `b`'s, and `a` has no more axes than `b`. -/
+def broadcastsTo (a b : Shape) : Bool :=
+  a.length ≤ b.length &&
+    (List.zipWith (fun x y => x == 1 || x == y) a.reverse b.reverse).all (fun t => t)
+
+def toString (s : Shape) : String := "[" ++ ", ".intercalate (s.map ToString.toString) ++ "]"
+
+end Shape
+
+end Leeai

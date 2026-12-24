@@ -9,3 +9,4 @@ repository，先以 workaround 處理，Lee 改好後再移除。
 | 2 | `@[extern_c]` 能收發 `Array Float`（或 #1 的 `FloatArray`）與 `Array Nat`，讓 C 核心直接讀寫張量資料 | 尚無 | 待 Lee |
 | 3 | `lee test` 與 `lee.toml` 能指定 `--ffi` 的 C 檔，讓用到 C 核心的測試照常由 `lee test` 執行 | `test.sh` 另外以 `lee run --ffi` 執行 | 待 Lee |
 | 4 | 安裝的 `lee`（PATH 上是 0.130.0，沒有 `lee self update`）落後於 Lee 1.2.0；需要發佈新版或讓舊版能更新 | `test.sh` 讀 `LEE`，預設用 `/Users/Shared/ccc/2027/lee/target/debug/lee` | 待 Lee |
+| 5 | `lee check` 停不下來：`do` 區塊裡外層 `for` 有 `let mut`，內層 `for` 的 `if` 更新兩個 `let mut`，結果型別是 4 維的 `Tensor`（重現：`doc/repro/hang_pool_grad.lee`；較簡單的版本不會卡） | 內層迴圈改成 `List.foldl`（`Tensor.poolArgmax`） | 待 Lee |

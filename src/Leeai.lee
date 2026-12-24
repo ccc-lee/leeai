@@ -1,0 +1,4 @@
+/-! leeai: AI in Lee. Import this module for everything. -/
+import Leeai.Shape
+import Leeai.Rand
+import Leeai.Tensor

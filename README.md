@@ -13,5 +13,5 @@ open Leeai
 
 def a : Tensor [2, 3] := Tensor.ofList [2, 3] [1, 2, 3, 4, 5, 6]
 def b : Tensor [3, 2] := a.transpose
-#eval (a.matmul b).toString   -- [[14.0, 32.0], [32.0, 77.0]]
+#eval IO.println ((a.matmul b).pretty 1)   -- [[14.0, 32.0], [32.0, 77.0]]
 ```

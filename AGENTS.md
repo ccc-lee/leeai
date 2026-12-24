@@ -7,11 +7,11 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `src/Leeai.lee` imports everything; `src/Leeai/Shape.lee` shapes (`Shape = List Nat`, `numel`, strides);
   `Tensor.lee` `Tensor s` (row-major `Array Float`, shape only in the type) and its operations;
   `Rand.lee` a reproducible PRNG; later `Ir.lee` (op IR + interpreter), `Autograd.lee`, `Nn.lee`, `Optim.lee`.
-- Invariant: a `Tensor s` holds exactly `s.numel` floats. Only `Tensor.lean` constructors (`ofFn`, `ofArray`
+- Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee`.
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`); `examples/*.lee` (training runs) with `-- expect:`
   lines checked by `test.sh`. Print floats rounded (`Leeai.fmt`) so outputs are stable.
-- Run `./test.sh` before each commit (`LEE` defaults to `/Users/Shared/ccc/2027/lee/target/debug/lee`, Lee 1.2;
+- Run `./test.sh` before each commit (`LEE` defaults to `/Users/Shared/ccc/2027/lee/target/debug/lee`, Lee 1.2 or newer;
   the `lee` on PATH is 0.130 and too old). The debug VM is slow: keep test sizes tiny; use `lee build` for
   anything heavy.
 - Never edit the lee repo: write needs into `doc/lee-requests.md` and work around them.

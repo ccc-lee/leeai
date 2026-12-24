@@ -1,0 +1,34 @@
+-- Convolution, pooling and their gradients against hand-computed values.
+import Leeai
+open Leeai
+
+def x : Tensor [1, 1, 3, 3] := Tensor.ofFn [1, 1, 3, 3] (fun k => (k + 1).toFloat)
+def w : Tensor [1, 1, 2, 2] := Tensor.ofList [1, 1, 2, 2] [1, 0, 0, -1]
+
+-- y[i][j] = x[i][j] - x[i+1][j+1] = -4 everywhere
+#eval IO.println ((Tensor.conv2d 1 0 x w).pretty 0)
+-- expect: [[[[-4, -4], [-4, -4]]]]
+-- padding 1: 4×4 output
+#eval (Tensor.conv2d 1 1 x w).shape
+-- expect: [1, 1, 4, 4]
+#eval IO.println ((Tensor.conv2d 1 1 x w).pretty 0)
+-- expect: [[[[-1, -2, -3, 0], [-4, -4, -4, 3], [-7, -4, -4, 6], [0, 7, 8, 9]]]]
+-- stride 2, padding 1: 2×2
+#eval IO.println ((Tensor.conv2d 2 1 x w).pretty 0)
+-- expect: [[[[-1, -3], [-7, -4]]]]
+
+-- gradients of sum(conv2d x w): dX = full correlation with w, dW = sums of windows
+def dy : Tensor [1, 1, 2, 2] := Tensor.ones [1, 1, 2, 2]
+#eval IO.println ((Tensor.conv2dGradInput (h := 3) (w := 3) (kh := 2) (kw := 2) 1 0 dy w).pretty 0)
+-- expect: [[[[1, 1, 0], [1, 0, -1], [0, -1, -1]]]]
+#eval IO.println ((Tensor.conv2dGradWeight (kh := 2) (kw := 2) 1 0 x dy).pretty 0)
+-- expect: [[[[12, 16], [24, 28]]]]
+
+def p : Tensor [1, 1, 4, 4] := Tensor.ofList [1, 1, 4, 4]
+  [1, 5, 2, 0,  3, 4, 8, 1,  0, 0, 1, 1,  9, 0, 1, 2]
+#eval IO.println ((Tensor.maxPool2d 2 p).pretty 0)
+-- expect: [[[[5, 8], [9, 2]]]]
+#eval IO.println ((Tensor.avgPool2d 2 p).pretty 2)
+-- expect: [[[[3.25, 2.75], [2.25, 1.25]]]]
+#eval IO.println ((Tensor.maxPool2dGrad 2 p (Tensor.ones [1, 1, 2, 2])).pretty 0)
+-- expect: [[[[0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 0], [1, 0, 0, 1]]]]

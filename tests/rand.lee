@@ -1,0 +1,16 @@
+-- The generator is reproducible and roughly standard normal.
+import Leeai
+open Leeai
+
+def big : Tensor [2000] := (Tensor.randn [2000] 1.0 (Rng.seed 42)).1
+#eval decide (Float.abs big.mean < 0.1)
+-- expect: true
+#eval decide (Float.abs ((big * big).mean - 1.0) < 0.1)
+-- expect: true
+#eval (Tensor.randn [3] 1.0 (Rng.seed 7)).1.toList == (Tensor.randn [3] 1.0 (Rng.seed 7)).1.toList
+-- expect: true
+#eval ((Rng.perm 6 (Rng.seed 1)).1.toList.mergeSort (fun a b => decide (a < b)))
+-- expect: [0, 1, 2, 3, 4, 5]
+def u : Tensor [500] := (Tensor.rand [500] (-1.0) 1.0 (Rng.seed 3)).1
+#eval decide (u.max < 1.0) && decide (-1.0 ≤ -(u.neg.max))
+-- expect: true

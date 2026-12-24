@@ -1,0 +1,23 @@
+-- Lee 1.3.0: `lee check` never finishes on this (from the leeai root). Without the two `let mut` updated
+-- inside the inner `if` (see Tensor.poolArgmax) it checks in a second.
+import Leeai
+open Leeai
+def maxPool2dGrad' {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w])
+    (dy : Tensor [n, c, h / k, w / k]) : Tensor [n, c, h, w] := Id.run do
+  let oh := h / k
+  let ow := w / k
+  let mut dx : Array Float := Array.mkArray (n * c * h * w) 0.0
+  for q in List.range (n * c * oh * ow) do
+    let j := q % ow
+    let i := (q / ow) % oh
+    let bc := q / (ow * oh)
+    let mut best := 0
+    let mut bv := -Float.inf
+    for t in List.range (k * k) do
+      let p := (bc * h + i * k + t / k) * w + j * k + t % k
+      let v := x.data.get! p
+      if Float.lt bv v then
+        best := p
+        bv := v
+    dx := dx.set! best (dx.get! best + dy.data.get! q)
+  return ⟨dx⟩

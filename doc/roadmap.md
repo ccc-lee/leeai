@@ -28,7 +28,7 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 | 版本 | 內容 | 狀態 |
 |---|---|---|
 | v0.1 | 專案骨架：路線圖、AGENTS.md、`test.sh`、lee-requests | ✅ |
-| v0.2 | 浮點張量核心 `Leeai.Tensor`：建構、逐項、broadcast、matmul／bmm、reduce、reshape／transpose／permute、gather／scatter、conv2d、池化；可重現的亂數 `Leeai.Rand` | ⬜ |
+| v0.2 | 浮點張量核心 `Leeai.Tensor`：建構、逐項、broadcast、matmul／bmm、reduce、reshape／transpose／permute、gather／scatter、conv2d、池化；可重現的亂數 `Leeai.Rand`（`tests/tensor.lee`、`conv.lee`、`rand.lee`） | ✅ |
 | v0.3 | 張量 IR `Leeai.Ir` 與直譯器；反向模式自動微分 `Leeai.Autograd`（tape、`grad`）；以中央差分檢查每個運算的梯度 | ⬜ |
 | v0.4 | 前向模式（對偶張量）；以型別類別抽象張量運算，同一個 Lee 函數可求值、前向、反向微分；前向與反向結果相同 | ⬜ |
 | v0.5 | 神經網路基礎 `Leeai.Nn`：Linear、激活（ReLU、GELU、SiLU、tanh、sigmoid）、損失（MSE、softmax cross-entropy）、最佳化器（SGD momentum、Adam／AdamW、學習率排程、梯度裁剪）；MLP 學會 XOR 與兩個螺旋 | ⬜ |

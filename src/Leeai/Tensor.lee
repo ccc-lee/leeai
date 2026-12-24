@@ -1,0 +1,443 @@
+/-! Float tensors whose shape is in the type. A `Tensor s` stores its
+`s.numel` elements row-major in one `Array Float` (contiguous at run time,
+updated in place when unshared); the shape itself is not stored. Operations
+on mismatched shapes do not type-check.
+
+Invariant: `t.data.size = s.numel`. Only the constructors in this file
+(`ofFn`, `ofArray`, …) build tensors; they keep it. -/
+import Leeai.Shape
+import Leeai.Rand
+
+namespace Leeai
+
+/-- `x` with `d` decimals (`fmt 3.14159 2 = "3.14"`), for stable output. -/
+def fmt (x : Float) (d : Nat) : String :=
+  if x.isNaN then "nan" else
+  let p := (10 : Nat) ^ d
+  let n := (Float.round (Float.abs x * p.toFloat)).toNat
+  let sign := if Float.lt x 0.0 && n != 0 then "-" else ""
+  let ip := toString (n / p)
+  if d == 0 then sign ++ ip else
+  let fp := toString (n % p)
+  sign ++ ip ++ "." ++ String.replicate (d - fp.length) '0' ++ fp
+
+structure Tensor (s : Shape) where
+  data : Array Float
+
+/-- Indices for `gather`-like operations: `k` natural numbers. -/
+structure Ix (k : Nat) where
+  data : Array Nat
+
+def Ix.ofList (k : Nat) (l : List Nat) : Ix k := ⟨(Array.range k).map (fun i => l.getD i 0)⟩
+
+namespace Tensor
+
+/-! ## Construction -/
+
+def ofFn (s : Shape) (f : Nat → Float) : Tensor s := ⟨(Array.range s.numel).map f⟩
+
+def full (s : Shape) (x : Float) : Tensor s := ⟨Array.mkArray s.numel x⟩
+
+def zeros (s : Shape) : Tensor s := full s 0.0
+
+def ones (s : Shape) : Tensor s := full s 1.0
+
+/-- The first `s.numel` elements of `a`, padded with zeros. -/
+def ofArray (s : Shape) (a : Array Float) : Tensor s :=
+  if a.size == s.numel then ⟨a⟩ else ofFn s (fun i => a.getD i 0.0)
+
+def ofList (s : Shape) (l : List Float) : Tensor s := ofArray s l.toArray
+
+def scalar (x : Float) : Tensor [] := ⟨#[x]⟩
+
+def arange (n : Nat) : Tensor [n] := ofFn [n] (fun i => i.toFloat)
+
+/-- Normal entries with standard deviation `std`. -/
+def randn (s : Shape) (std : Float) (g : Rng) : Tensor s × Rng :=
+  let (a, g) := Rng.many Rng.normal s.numel g
+  (⟨a.map (fun x => x * std)⟩, g)
+
+/-- Uniform entries in `[lo, hi)`. -/
+def rand (s : Shape) (lo hi : Float) (g : Rng) : Tensor s × Rng :=
+  let (a, g) := Rng.many Rng.uniform s.numel g
+  (⟨a.map (fun x => lo + (hi - lo) * x)⟩, g)
+
+/-! ## Access -/
+
+def numel {s : Shape} (_ : Tensor s) : Nat := s.numel
+
+def shape {s : Shape} (_ : Tensor s) : Shape := s
+
+/-- Element `k` in row-major order (0 when out of range). -/
+def flat {s : Shape} (t : Tensor s) (k : Nat) : Float := t.data.getD k 0.0
+
+/-- The element at a multi-index. -/
+def get {s : Shape} (t : Tensor s) (idx : List Nat) : Float := t.flat (Shape.flatIndex s idx)
+
+def item (t : Tensor []) : Float := t.flat 0
+
+def toList {s : Shape} (t : Tensor s) : List Float := t.data.toList
+
+/-- Row `i` of a matrix. -/
+def row {m n : Nat} (t : Tensor [m, n]) (i : Nat) : Tensor [n] := ⟨t.data.extract (i * n) (i * n + n)⟩
+
+/-- Element `i` along the first axis. -/
+def index {d : Nat} {s : Shape} (t : Tensor (d :: s)) (i : Nat) : Tensor s :=
+  ⟨t.data.extract (i * s.numel) (i * s.numel + s.numel)⟩
+
+/-- Stack `d` tensors along a new first axis. -/
+def stack {s : Shape} (d : Nat) (ts : List (Tensor s)) : Tensor (d :: s) :=
+  ofArray (d :: s) (ts.foldl (fun acc t => acc.append t.data) Array.empty)
+
+/-- The elements from flat index `k` on as nested brackets of shape `s`,
+and the index after them. -/
+def showFrom (a : Array Float) (d : Nat) : Shape → Nat → String × Nat
+  | [], k => (fmt (a.getD k 0.0) d, k + 1)
+  | n :: ds, k => Id.run do
+    let mut parts : List String := []
+    let mut k := k
+    for _ in List.range n do
+      let (str, k') := showFrom a d ds k
+      parts := parts ++ [str]
+      k := k'
+    return ("[" ++ ", ".intercalate parts ++ "]", k)
+
+/-- Nested brackets, every element with `d` decimals. -/
+def pretty {s : Shape} (t : Tensor s) (d : Nat) : String := (showFrom t.data d s 0).1
+
+/-! ## Elementwise -/
+
+def map {s : Shape} (f : Float → Float) (t : Tensor s) : Tensor s := ⟨t.data.map f⟩
+
+def zipWith {s : Shape} (f : Float → Float → Float) (a b : Tensor s) : Tensor s :=
+  ⟨a.data.zipWith b.data f⟩
+
+def add {s : Shape} (a b : Tensor s) : Tensor s := zipWith (· + ·) a b
+def sub {s : Shape} (a b : Tensor s) : Tensor s := zipWith (· - ·) a b
+def mul {s : Shape} (a b : Tensor s) : Tensor s := zipWith (· * ·) a b
+def div {s : Shape} (a b : Tensor s) : Tensor s := zipWith (· / ·) a b
+def neg {s : Shape} (t : Tensor s) : Tensor s := map (fun x => -x) t
+def scale {s : Shape} (c : Float) (t : Tensor s) : Tensor s := map (fun x => c * x) t
+def addScalar {s : Shape} (c : Float) (t : Tensor s) : Tensor s := map (fun x => x + c) t
+
+instance {s : Shape} : Add (Tensor s) := ⟨Tensor.add⟩
+instance {s : Shape} : Sub (Tensor s) := ⟨Tensor.sub⟩
+instance {s : Shape} : Mul (Tensor s) := ⟨Tensor.mul⟩
+instance {s : Shape} : Div (Tensor s) := ⟨Tensor.div⟩
+instance {s : Shape} : Neg (Tensor s) := ⟨Tensor.neg⟩
+
+def relu (x : Float) : Float := if Float.lt x 0.0 then 0.0 else x
+def sigmoid (x : Float) : Float := 1.0 / (1.0 + Float.exp (-x))
+
+/-! ## Reductions -/
+
+def sum {s : Shape} (t : Tensor s) : Float := t.data.foldl (· + ·) 0.0
+
+def mean {s : Shape} (t : Tensor s) : Float := t.sum / s.numel.toFloat
+
+def max {s : Shape} (t : Tensor s) : Float := t.data.foldl Float.max (-Float.inf)
+
+def dot {s : Shape} (a b : Tensor s) : Float := (a * b).sum
+
+/-- The flat index of the largest element (the first one on ties). -/
+def argmax {s : Shape} (t : Tensor s) : Nat := Id.run do
+  let mut best := 0
+  let mut bv := -Float.inf
+  for k in List.range s.numel do
+    let v := t.flat k
+    if Float.lt bv v then
+      best := k
+      bv := v
+  return best
+
+/-- The sizes before, at and after axis `i`. -/
+def split3 (s : Shape) (i : Nat) : Nat × Nat × Nat :=
+  (Shape.numel (s.take i), s.dim i, Shape.numel (s.drop (i + 1)))
+
+/-- Fold axis `i` away: `f` combines the elements along it. -/
+def reduceAxis {s : Shape} (i : Nat) (f : Float → Float → Float) (init : Float) (t : Tensor s) :
+    Tensor (s.erase i) := Id.run do
+  let (o, d, n) := split3 s i
+  let mut r : Array Float := Array.mkArray (o * n) init
+  for a in List.range o do
+    for j in List.range d do
+      for b in List.range n do
+        let k := a * n + b
+        r := r.set! k (f (r.get! k) (t.data.get! ((a * d + j) * n + b)))
+  return ofArray (s.erase i) r
+
+def sumAxis {s : Shape} (i : Nat) (t : Tensor s) : Tensor (s.erase i) := reduceAxis i (· + ·) 0.0 t
+
+def maxAxis {s : Shape} (i : Nat) (t : Tensor s) : Tensor (s.erase i) :=
+  reduceAxis i Float.max (-Float.inf) t
+
+def meanAxis {s : Shape} (i : Nat) (t : Tensor s) : Tensor (s.erase i) :=
+  scale (1.0 / (s.dim i).toFloat) (sumAxis i t)
+
+/-- Spread a tensor without axis `i` back along it (`d` copies): the
+adjoint of `sumAxis`. -/
+def expandAxis {s : Shape} (i : Nat) (t : Tensor (s.erase i)) : Tensor s := Id.run do
+  let (o, d, n) := split3 s i
+  let mut r : Array Float := Array.mkArray (o * d * n) 0.0
+  for a in List.range o do
+    for j in List.range d do
+      for b in List.range n do
+        r := r.set! ((a * d + j) * n + b) (t.data.get! (a * n + b))
+  return ofArray s r
+
+/-! ## Broadcasting -/
+
+/-- The flat index in `a` read by element `k` of `b` when `a` broadcasts
+to `b`. -/
+def bcastIndex (a b : Shape) (k : Nat) : Nat :=
+  let idx := (Shape.unflatten b k).drop (b.length - a.length)
+  Shape.flatIndex a (List.zipWith (fun i d => if d == 1 then 0 else i) idx a)
+
+/-- NumPy broadcasting of `t` to shape `b` (`Shape.broadcastsTo a b`
+should hold; otherwise elements are read as if it did). -/
+def broadcast {a : Shape} (t : Tensor a) (b : Shape) : Tensor b :=
+  if a == b then ⟨t.data⟩ else ofFn b (fun k => t.flat (bcastIndex a b k))
+
+/-- The adjoint of `broadcast`: sum the elements of `t` that came from the
+same element of a tensor of shape `a`. -/
+def unbroadcast {b : Shape} (t : Tensor b) (a : Shape) : Tensor a :=
+  if a == b then ⟨t.data⟩ else Id.run do
+    let mut r : Array Float := Array.mkArray a.numel 0.0
+    for k in List.range b.numel do
+      let j := bcastIndex a b k
+      r := r.set! j (r.get! j + t.data.get! k)
+    return ofArray a r
+
+/-- A row vector added to every row. -/
+def addRow {m n : Nat} (t : Tensor [m, n]) (r : Tensor [n]) : Tensor [m, n] :=
+  ofFn [m, n] (fun k => t.flat k + r.flat (k % n))
+
+/-! ## Linear algebra -/
+
+/-- `[m, k] × [k, n] → [m, n]`. -/
+def matmul {m k n : Nat} (a : Tensor [m, k]) (b : Tensor [k, n]) : Tensor [m, n] := Id.run do
+  let mut c : Array Float := Array.mkArray (m * n) 0.0
+  for i in List.range m do
+    for p in List.range k do
+      let x := a.data.get! (i * k + p)
+      for j in List.range n do
+        let q := i * n + j
+        c := c.set! q (c.get! q + x * b.data.get! (p * n + j))
+  return ⟨c⟩
+
+/-- Batched matrix product. -/
+def bmm {bs m k n : Nat} (a : Tensor [bs, m, k]) (b : Tensor [bs, k, n]) : Tensor [bs, m, n] :=
+  stack bs ((List.range bs).map (fun i =>
+    matmul (index (s := [m, k]) a i) (index (s := [k, n]) b i)))
+
+def transpose {m n : Nat} (t : Tensor [m, n]) : Tensor [n, m] :=
+  ofFn [n, m] (fun q => t.flat ((q % m) * n + q / m))
+
+/-- Axis `j` of the result is axis `perm[j]` of `t`. -/
+def permute {s : Shape} (perm : List Nat) (t : Tensor s) : Tensor (perm.map s.dim) :=
+  let r := perm.map s.dim
+  let st := Shape.strides s
+  ofFn r (fun q =>
+    let idx := Shape.unflatten r q
+    t.flat ((List.zipWith (fun i p => i * st.getD p 0) idx perm).foldl (· + ·) 0))
+
+/-- The same elements in another shape with as many of them. -/
+def reshape {a : Shape} (t : Tensor a) (b : Shape)
+    (_ : Shape.numel a = Shape.numel b) : Tensor b := ⟨t.data⟩
+
+def flatten {s : Shape} (t : Tensor s) : Tensor [s.numel] := ⟨t.data⟩
+
+/-! ## Gather and scatter -/
+
+/-- Rows `ix[0], …` of `t` (an embedding lookup). -/
+def gatherRows {n d k : Nat} (t : Tensor [n, d]) (ix : Ix k) : Tensor [k, d] :=
+  ofFn [k, d] (fun q => t.flat (ix.data.getD (q / d) 0 * d + q % d))
+
+/-- The adjoint of `gatherRows`: row `j` of `g` is added to row `ix[j]`. -/
+def scatterAddRows {n d k : Nat} (g : Tensor [k, d]) (ix : Ix k) : Tensor [n, d] := Id.run do
+  let mut r : Array Float := Array.mkArray (n * d) 0.0
+  for j in List.range k do
+    let i := ix.data.getD j 0
+    if i < n then
+      for c in List.range d do
+        r := r.set! (i * d + c) (r.get! (i * d + c) + g.data.get! (j * d + c))
+  return ⟨r⟩
+
+/-- Element `ix[i]` of row `i`. -/
+def pick {m n : Nat} (t : Tensor [m, n]) (ix : Ix m) : Tensor [m] :=
+  ofFn [m] (fun i => t.flat (i * n + ix.data.getD i 0))
+
+/-- The adjoint of `pick`. -/
+def unpick {m n : Nat} (g : Tensor [m]) (ix : Ix m) : Tensor [m, n] := Id.run do
+  let mut r : Array Float := Array.mkArray (m * n) 0.0
+  for i in List.range m do
+    let j := ix.data.getD i 0
+    if j < n then r := r.set! (i * n + j) (g.data.get! i)
+  return ⟨r⟩
+
+/-! ## Rows of the last axis (softmax and friends) -/
+
+/-- The length of the last axis. -/
+def lastDim (s : Shape) : Nat := s.getLastD 1
+
+/-- `f` applied to every row along the last axis. -/
+def mapRows {s : Shape} (f : Array Float → Array Float) (t : Tensor s) : Tensor s := Id.run do
+  let d := lastDim s
+  let mut r : Array Float := Array.empty
+  for i in List.range (s.numel / (if d == 0 then 1 else d)) do
+    r := r.append (f (t.data.extract (i * d) (i * d + d)))
+  return ofArray s r
+
+def softmaxRow (x : Array Float) : Array Float :=
+  let m := x.foldl Float.max (-Float.inf)
+  let e := x.map (fun v => Float.exp (v - m))
+  let z := e.foldl (· + ·) 0.0
+  e.map (fun v => v / z)
+
+def logSoftmaxRow (x : Array Float) : Array Float :=
+  let m := x.foldl Float.max (-Float.inf)
+  let z := (x.map (fun v => Float.exp (v - m))).foldl (· + ·) 0.0
+  let l := m + Float.log z
+  x.map (fun v => v - l)
+
+/-- Softmax over the last axis. -/
+def softmax {s : Shape} (t : Tensor s) : Tensor s := mapRows softmaxRow t
+
+def logSoftmax {s : Shape} (t : Tensor s) : Tensor s := mapRows logSoftmaxRow t
+
+/-! ## Convolution and pooling (NCHW) -/
+
+/-- The output size of a convolution or pooling window. -/
+@[reducible] def convOut (h k stride pad : Nat) : Nat := (h + 2 * pad - k) / stride + 1
+
+/-- 2-D cross-correlation: input `[n, c, h, w]`, weight `[o, c, kh, kw]`. -/
+def conv2d {n c h w o kh kw : Nat} (stride pad : Nat) (x : Tensor [n, c, h, w])
+    (wt : Tensor [o, c, kh, kw]) :
+    Tensor [n, o, convOut h kh stride pad, convOut w kw stride pad] := Id.run do
+  let oh := convOut h kh stride pad
+  let ow := convOut w kw stride pad
+  let mut y : Array Float := Array.mkArray (n * o * oh * ow) 0.0
+  for b in List.range n do
+    for f in List.range o do
+      for i in List.range oh do
+        for j in List.range ow do
+          let mut acc : Float := 0.0
+          for ch in List.range c do
+            for u in List.range kh do
+              let r := i * stride + u
+              if pad ≤ r ∧ r < h + pad then
+                for v in List.range kw do
+                  let q := j * stride + v
+                  if pad ≤ q ∧ q < w + pad then
+                    acc := acc + x.data.get! (((b * c + ch) * h + (r - pad)) * w + (q - pad))
+                      * wt.data.get! (((f * c + ch) * kh + u) * kw + v)
+          y := y.set! (((b * o + f) * oh + i) * ow + j) acc
+  return ⟨y⟩
+
+/-- The gradient of `conv2d` with respect to its input. -/
+def conv2dGradInput {n c h w o kh kw : Nat} (stride pad : Nat)
+    (dy : Tensor [n, o, convOut h kh stride pad, convOut w kw stride pad])
+    (wt : Tensor [o, c, kh, kw]) : Tensor [n, c, h, w] := Id.run do
+  let oh := convOut h kh stride pad
+  let ow := convOut w kw stride pad
+  let mut dx : Array Float := Array.mkArray (n * c * h * w) 0.0
+  for b in List.range n do
+    for f in List.range o do
+      for i in List.range oh do
+        for j in List.range ow do
+          let g := dy.data.get! (((b * o + f) * oh + i) * ow + j)
+          for ch in List.range c do
+            for u in List.range kh do
+              let r := i * stride + u
+              if pad ≤ r ∧ r < h + pad then
+                for v in List.range kw do
+                  let q := j * stride + v
+                  if pad ≤ q ∧ q < w + pad then
+                    let k := ((b * c + ch) * h + (r - pad)) * w + (q - pad)
+                    dx := dx.set! k (dx.get! k + g * wt.data.get! (((f * c + ch) * kh + u) * kw + v))
+  return ⟨dx⟩
+
+/-- The gradient of `conv2d` with respect to its weight. -/
+def conv2dGradWeight {n c h w o kh kw : Nat} (stride pad : Nat) (x : Tensor [n, c, h, w])
+    (dy : Tensor [n, o, convOut h kh stride pad, convOut w kw stride pad]) :
+    Tensor [o, c, kh, kw] := Id.run do
+  let oh := convOut h kh stride pad
+  let ow := convOut w kw stride pad
+  let mut dw : Array Float := Array.mkArray (o * c * kh * kw) 0.0
+  for b in List.range n do
+    for f in List.range o do
+      for i in List.range oh do
+        for j in List.range ow do
+          let g := dy.data.get! (((b * o + f) * oh + i) * ow + j)
+          for ch in List.range c do
+            for u in List.range kh do
+              let r := i * stride + u
+              if pad ≤ r ∧ r < h + pad then
+                for v in List.range kw do
+                  let q := j * stride + v
+                  if pad ≤ q ∧ q < w + pad then
+                    let k := ((f * c + ch) * kh + u) * kw + v
+                    dw := dw.set! k (dw.get! k + g * x.data.get! (((b * c + ch) * h + (r - pad)) * w + (q - pad)))
+  return ⟨dw⟩
+
+/-- Max pooling with a `k × k` window and stride `k`. -/
+def maxPool2d {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w]) :
+    Tensor [n, c, h / k, w / k] :=
+  ofFn [n, c, h / k, w / k] (fun q =>
+    let oh := h / k
+    let ow := w / k
+    let j := q % ow
+    let i := (q / ow) % oh
+    let bc := q / (ow * oh)
+    (List.range (k * k)).foldl (fun m t =>
+      Float.max m (x.flat ((bc * h + i * k + t / k) * w + j * k + t % k))) (-Float.inf))
+
+/-- The flat input index of the first maximum in output window `q` of a
+`k × k` pooling with stride `k`. -/
+def poolArgmax (a : Array Float) (h w k q : Nat) : Nat :=
+  let oh := h / k
+  let ow := w / k
+  let j := q % ow
+  let i := (q / ow) % oh
+  let bc := q / (ow * oh)
+  let r := (List.range (k * k)).foldl (fun (acc : Nat × Float) t =>
+    let p := (bc * h + i * k + t / k) * w + j * k + t % k
+    let v := a.getD p 0.0
+    if Float.lt acc.2 v then (p, v) else acc) (0, -Float.inf)
+  r.1
+
+/-- The gradient of `maxPool2d`: each window's gradient goes to its first
+maximum. -/
+def maxPool2dGrad {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w])
+    (dy : Tensor [n, c, h / k, w / k]) : Tensor [n, c, h, w] := Id.run do
+  let oh := h / k
+  let ow := w / k
+  let mut dx : Array Float := Array.mkArray (n * c * h * w) 0.0
+  for q in List.range (n * c * oh * ow) do
+    let best := poolArgmax x.data h w k q
+    dx := dx.set! best (dx.get! best + dy.data.get! q)
+  return ⟨dx⟩
+
+/-- Average pooling with a `k × k` window and stride `k`. -/
+def avgPool2d {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w]) :
+    Tensor [n, c, h / k, w / k] :=
+  ofFn [n, c, h / k, w / k] (fun q =>
+    let oh := h / k
+    let ow := w / k
+    let j := q % ow
+    let i := (q / ow) % oh
+    let bc := q / (ow * oh)
+    (List.range (k * k)).foldl (fun m t =>
+      m + x.flat ((bc * h + i * k + t / k) * w + j * k + t % k)) 0.0 / (k * k).toFloat)
+
+/-! ## Comparison -/
+
+def maxAbsDiff {s : Shape} (a b : Tensor s) : Float := (zipWith (fun x y => Float.abs (x - y)) a b).max
+
+/-- Every pair of elements within `atol + rtol * |b|`. -/
+def allclose {s : Shape} (a b : Tensor s) (rtol atol : Float) : Bool :=
+  (a.data.zipWith b.data (fun x y => Float.le (Float.abs (x - y)) (atol + rtol * Float.abs y))).all (fun t => t)
+
+end Tensor
+
+end Leeai

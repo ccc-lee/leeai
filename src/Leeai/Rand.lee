@@ -1,0 +1,61 @@
+/-! A small reproducible pseudo-random generator (xorshift64*), threaded
+explicitly: every function returns the next generator. -/
+
+namespace Leeai
+
+structure Rng where
+  state : UInt64
+
+namespace Rng
+
+/-- A generator from a seed (0 is replaced, xorshift must not start at 0). -/
+def seed (n : Nat) : Rng := ⟨UInt64.ofNat (if n % 18446744073709551616 == 0 then 88172645463325252 else n)⟩
+
+/-- The next 64 random bits. -/
+def next (g : Rng) : UInt64 × Rng :=
+  let x := g.state
+  let x := x ^^^ (x >>> 12)
+  let x := x ^^^ (x <<< 25)
+  let x := x ^^^ (x >>> 27)
+  (x * 2685821657736338717, ⟨x⟩)
+
+/-- Uniform in `[0, 1)`, with 53 random bits. -/
+def uniform (g : Rng) : Float × Rng :=
+  let (b, g) := g.next
+  ((b >>> 11).toNat.toFloat / 9007199254740992.0, g)
+
+/-- Uniform in `[0, n)` (`n > 0`). -/
+def below (g : Rng) (n : Nat) : Nat × Rng :=
+  let (b, g) := g.next
+  (b.toNat % n, g)
+
+/-- Standard normal, by Box–Muller. -/
+def normal (g : Rng) : Float × Rng :=
+  let (u, g) := g.uniform
+  let (v, g) := g.uniform
+  let u := if Float.lt u 1e-300 then 1e-300 else u
+  (Float.sqrt (-2.0 * Float.log u) * Float.cos (2.0 * Float.pi * v), g)
+
+/-- `n` values drawn with `f`. -/
+def many (f : Rng → Float × Rng) (n : Nat) (g : Rng) : Array Float × Rng := Id.run do
+  let mut a : Array Float := Array.empty
+  let mut g := g
+  for _ in List.range n do
+    let (x, g') := f g
+    a := a.push x
+    g := g'
+  return (a, g)
+
+/-- A random permutation of `0 … n-1` (Fisher–Yates). -/
+def perm (n : Nat) (g : Rng) : Array Nat × Rng := Id.run do
+  let mut a := Array.range n
+  let mut g := g
+  for i in (List.range n).reverse do
+    let (j, g') := g.below (i + 1)
+    a := a.swap i j
+    g := g'
+  return (a, g)
+
+end Rng
+
+end Leeai
