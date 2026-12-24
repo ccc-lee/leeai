@@ -12,10 +12,14 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   line in `tests/grad.lee`; also `Op.jvp` and a wrapper in `Ops.lee` (`tests/forward.lee`).
 - `Ops.lee`: `TensorOps m T` (instances `Id Tensor` = eval, `Id Dual` = forward, `G V` = reverse); generic
   functions are wrapped as `ScalarFn s` (`⟨f⟩`) and run with `.eval`, `.jvp`, `.grad`.
+- `Nn.lee`: `Store` of parameters, handles `P s` (a training tape starts with every parameter as a leaf, so
+  parameter k is node k: `p.v`), `Init` monad for building models, `Linear`, `mseLoss`, `crossEntropy`,
+  `lossAndGrad`, `forwardWith`; `Optim.lee`: SGD/Adam/AdamW, `Schedule`, `clipGradNorm`.
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
-- Tests: `tests/*.lee` with `-- expect:` lines (`lee test`); `examples/*.lee` (training runs) with `-- expect:`
-  lines checked by `test.sh`. Print floats rounded (`Leeai.fmt`) so outputs are stable.
+- Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
+  natively by `test.sh` and must print their `-- expect:` lines (the spiral example takes ~30 s native, far
+  longer on the debug VM). Print floats rounded (`Leeai.fmt`) so outputs are stable.
 - Run `./test.sh` before each commit (`LEE` defaults to `/Users/Shared/ccc/2027/lee/target/debug/lee`, Lee 1.2 or newer;
   the `lee` on PATH is 0.130 and too old). The debug VM is slow: keep test sizes tiny; use `lee build` for
   anything heavy.
@@ -38,4 +42,5 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `fun (_ : Unit) => …`.
 - Shape functions in result types must be `@[reducible]` and structurally recursive (`Shape.select`, not
   `List.map`), or unification fails.
+- `⟨← a, ← b⟩` is not accepted in `do`: bind each with `let` first.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

@@ -1,0 +1,62 @@
+-- Three interleaved spirals (CS231n's toy problem), 40 points each: a 2-32-32-3 ReLU network
+-- with softmax cross-entropy, AdamW and a warmup-cosine schedule separates them.
+import Leeai
+open Leeai
+
+def nPer : Nat := 40
+def nAll : Nat := 120
+
+/-- Point `i` of class `c`: radius grows along the arm, angle offset by the class, plus noise. -/
+def spiral (g : Rng) : Tensor [120, 2] × Ix 120 := Id.run do
+  let mut xs : Array Float := Array.empty
+  let mut ys : Array Nat := Array.empty
+  let mut g := g
+  for c in List.range 3 do
+    for i in List.range nPer do
+      let r := i.toFloat / nPer.toFloat
+      let (z, g') := g.normal
+      g := g'
+      let th := c.toFloat * 4.0 + 4.0 * r + 0.2 * z
+      xs := (xs.push (r * Float.sin th)).push (r * Float.cos th)
+      ys := ys.push c
+  return (Tensor.ofArray [120, 2] xs, ⟨ys⟩)
+
+structure Net where
+  l1 : Linear 2 32
+  l2 : Linear 32 32
+  l3 : Linear 32 3
+
+def Net.init : Init Net := do
+  let l1 ← Linear.init 2 32
+  let l2 ← Linear.init 32 32
+  let l3 ← Linear.init 32 3
+  return ⟨l1, l2, l3⟩
+
+def Net.apply {n : Nat} (m : Net) (x : V [n, 2]) : G (V [n, 3]) := do
+  let h ← V.relu (← m.l1.apply x)
+  let h ← V.relu (← m.l2.apply h)
+  m.l3.apply h
+
+def main : IO Unit := do
+  let (xs, ys) := spiral (Rng.seed 7)
+  let (m, st) := Net.init.run 1
+  let mut st := st
+  let steps := 300
+  let mut o := Optim.new (Method.adamW 1e-4) (Schedule.warmupCosine 0.02 0.001 20 steps)
+  let mut first := 0.0
+  for t in List.range steps do
+    let (l, gs) := lossAndGrad st (do crossEntropy (← m.apply (← V.const xs)) ys)
+    if t == 0 then first := l
+    let (o', st') := o.step st (clipGradNorm gs 5.0)
+    o := o'
+    st := st'
+  let (l, _) := lossAndGrad st (do crossEntropy (← m.apply (← V.const xs)) ys)
+  let acc := accuracy (forwardWith st (do m.apply (← V.const xs))) ys
+  IO.println s!"parameters: {st.count}"
+  IO.println s!"initial loss ≈ ln 3: {decide (Float.abs (first - Float.log 3.0) < 0.2)}"
+  IO.println s!"final loss < 0.2: {decide (l < 0.2)}"
+  IO.println s!"training accuracy ≥ 95%: {decide (0.95 ≤ acc)}"
+-- expect: parameters: 1251
+-- expect: initial loss ≈ ln 3: true
+-- expect: final loss < 0.2: true
+-- expect: training accuracy ≥ 95%: true

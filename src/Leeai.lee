@@ -5,3 +5,5 @@ import Leeai.Tensor
 import Leeai.Ir
 import Leeai.Autograd
 import Leeai.Ops
+import Leeai.Nn
+import Leeai.Optim

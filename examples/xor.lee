@@ -1,0 +1,45 @@
+-- A 2-8-1 tanh network learns XOR with Adam (mean squared error).
+import Leeai
+open Leeai
+
+structure Mlp where
+  l1 : Linear 2 8
+  l2 : Linear 8 1
+
+def Mlp.init : Init Mlp := do
+  let l1 ← Linear.init 2 8
+  let l2 ← Linear.init 8 1
+  return ⟨l1, l2⟩
+
+def Mlp.apply {n : Nat} (m : Mlp) (x : V [n, 2]) : G (V [n, 1]) := do
+  let h ← V.tanh (← m.l1.apply x)
+  m.l2.apply h
+
+def xs : Tensor [4, 2] := Tensor.ofList [4, 2] [0, 0, 0, 1, 1, 0, 1, 1]
+def ys : Tensor [4, 1] := Tensor.ofList [4, 1] [0, 1, 1, 0]
+
+def loss (m : Mlp) : G (V []) := do
+  let x ← V.const xs
+  let y ← V.const ys
+  mseLoss (← m.apply x) y
+
+def main : IO Unit := do
+  let (m, st) := Mlp.init.run 0
+  let mut st := st
+  let mut o := Optim.new Method.adamDefault (Schedule.constant 0.05)
+  let mut first := 0.0
+  let mut last := 0.0
+  for t in List.range 500 do
+    let (l, gs) := lossAndGrad st (loss m)
+    if t == 0 then first := l
+    last := l
+    let (o', st') := o.step st gs
+    o := o'
+    st := st'
+  IO.println s!"loss falls below 1% of its start: {decide (last < 0.01 * first)}"
+  IO.println s!"loss < 0.001: {decide (last < 0.001)}"
+  let p := forwardWith st (do m.apply (← V.const xs))
+  IO.println s!"predictions: {(p.map Float.round).pretty 0}"
+-- expect: loss falls below 1% of its start: true
+-- expect: loss < 0.001: true
+-- expect: predictions: [[0], [1], [1], [0]]

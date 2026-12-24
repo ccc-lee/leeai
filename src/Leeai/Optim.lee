@@ -1,0 +1,93 @@
+/-! Optimizers over a `Store`: SGD with momentum and weight decay, Adam
+and AdamW; learning-rate schedules; gradient clipping by global norm. -/
+import Leeai.Nn
+
+namespace Leeai
+
+abbrev Grads' := Array (Array Float)
+
+/-- The global L2 norm of all gradients. -/
+def gradNorm (gs : Grads') : Float :=
+  Float.sqrt (gs.foldl (fun acc g => g.foldl (fun a x => a + x * x) acc) 0.0)
+
+/-- Scale the gradients so that their global norm is at most `maxNorm`. -/
+def clipGradNorm (gs : Grads') (maxNorm : Float) : Grads' :=
+  let n := gradNorm gs
+  if Float.lt maxNorm n then gs.map (fun g => g.map (fun x => x * maxNorm / n)) else gs
+
+/-! ## Schedules: the learning rate at step `t` (from 0) -/
+
+abbrev Schedule := Nat → Float
+
+def Schedule.constant (lr : Float) : Schedule := fun _ => lr
+
+/-- `lr · γ^⌊t / every⌋`. -/
+def Schedule.step (lr γ : Float) (every : Nat) : Schedule := fun t =>
+  lr * Float.pow γ (t / (if every == 0 then 1 else every)).toFloat
+
+/-- Linear warmup for `warm` steps, then cosine decay to `minLr` at `total`. -/
+def Schedule.warmupCosine (lr minLr : Float) (warm total : Nat) : Schedule := fun t =>
+  if t < warm then lr * (t + 1).toFloat / warm.toFloat
+  else if total ≤ t then minLr
+  else
+    let p := (t - warm).toFloat / (total - warm).toFloat
+    minLr + 0.5 * (lr - minLr) * (1.0 + Float.cos (Float.pi * p))
+
+/-! ## Optimizers -/
+
+inductive Method where
+  /-- Momentum `μ` (0 for plain SGD), weight decay added to the gradient. -/
+  | sgd (momentum weightDecay : Float)
+  /-- Adam; with `decoupled` the weight decay is AdamW's. -/
+  | adam (β₁ β₂ eps weightDecay : Float) (decoupled : Bool)
+
+def Method.sgdPlain : Method := .sgd 0.0 0.0
+def Method.adamDefault : Method := .adam 0.9 0.999 1e-8 0.0 false
+def Method.adamW (wd : Float) : Method := .adam 0.9 0.999 1e-8 wd true
+
+structure Optim where
+  method : Method
+  schedule : Schedule
+  /-- Steps taken. -/
+  t : Nat
+  /-- First moments (momentum buffers), one per parameter. -/
+  m : Array (Array Float)
+  /-- Second moments (Adam). -/
+  v : Array (Array Float)
+
+def Optim.new (method : Method) (schedule : Schedule) : Optim := ⟨method, schedule, 0, Array.empty, Array.empty⟩
+
+def zipA3 (f : Float → Float → Float → Float) (a b c : Array Float) : Array Float :=
+  (Array.range a.size).map (fun k => f (a.getD k 0.0) (b.getD k 0.0) (c.getD k 0.0))
+
+/-- One update of parameter values `p` with gradient `g`, moments `m`, `v`;
+returns the new `(p, m, v)`. -/
+def Optim.update1 (o : Optim) (lr : Float) (p g m v : Array Float) : Array Float × Array Float × Array Float :=
+  let m := if m.isEmpty then Array.mkArray p.size 0.0 else m
+  let v := if v.isEmpty then Array.mkArray p.size 0.0 else v
+  match o.method with
+  | .sgd μ wd =>
+    let g := if wd == 0.0 then g else p.zipWith g (fun x d => d + wd * x)
+    let m := if μ == 0.0 then g else m.zipWith g (fun b d => μ * b + d)
+    (p.zipWith m (fun x d => x - lr * d), m, v)
+  | .adam b1 b2 eps wd dec =>
+    let g := if wd == 0.0 || dec then g else p.zipWith g (fun x d => d + wd * x)
+    let m := m.zipWith g (fun a d => b1 * a + (1.0 - b1) * d)
+    let v := v.zipWith g (fun a d => b2 * a + (1.0 - b2) * d * d)
+    let t := (o.t + 1).toFloat
+    let c1 := 1.0 - Float.pow b1 t
+    let c2 := 1.0 - Float.pow b2 t
+    let p := zipA3 (fun x a b => x - lr * (a / c1) / (Float.sqrt (b / c2) + eps)) p m v
+    let p := if dec && wd != 0.0 then p.map (fun x => x - lr * wd * x) else p
+    (p, m, v)
+
+/-- One optimizer step on every parameter. -/
+def Optim.step (o : Optim) (st : Store) (gs : Grads') : Optim × Store :=
+  let lr := o.schedule o.t
+  let rs := (Array.range st.size).map (fun k =>
+    o.update1 lr (st.vals.getD k Array.empty) (gs.getD k Array.empty)
+      (o.m.getD k Array.empty) (o.v.getD k Array.empty))
+  ({ o with t := o.t + 1, m := rs.map (fun r => r.2.1), v := rs.map (fun r => r.2.2) },
+   { st with vals := rs.map (fun r => r.1) })
+
+end Leeai

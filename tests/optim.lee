@@ -1,0 +1,52 @@
+-- Optimizers on f(x) = Σ (x - 3)², schedules and clipping.
+import Leeai
+open Leeai
+
+def target : Tensor [4] := Tensor.full [4] 3.0
+
+def quad (x : P [4]) : G (V []) := do
+  let t ← V.const target
+  mseLoss x.v t
+
+def fit (method : Method) (lr : Float) (steps : Nat) : Float := Id.run do
+  let (x, st) := (paramNormal [4] 1.0).run 1
+  let mut st := st
+  let mut o := Optim.new method (Schedule.constant lr)
+  for _ in List.range steps do
+    let (_, gs) := lossAndGrad st (quad x)
+    let (o', st') := o.step st gs
+    o := o'
+    st := st'
+  return (lossAndGrad st (quad x)).1
+
+#eval decide (fit Method.sgdPlain 0.5 50 < 1e-10)
+-- expect: true
+#eval decide (fit (.sgd 0.9 0.0) 0.05 200 < 1e-6)
+-- expect: true
+#eval decide (fit Method.adamDefault 0.1 300 < 1e-4)
+-- expect: true
+-- weight decay pulls the optimum below 3
+#eval decide (1e-3 < fit (Method.adamW 0.5) 0.05 400)
+-- expect: true
+
+#eval IO.println (fmt (Schedule.step 1.0 0.5 10 25) 3)
+-- expect: 0.250
+#eval IO.println (fmt (Schedule.warmupCosine 1.0 0.0 10 110 4) 3)
+-- expect: 0.500
+#eval IO.println (fmt (Schedule.warmupCosine 1.0 0.0 10 110 60) 3)
+-- expect: 0.500
+#eval IO.println (fmt (Schedule.warmupCosine 1.0 0.1 10 110 200) 3)
+-- expect: 0.100
+#eval IO.println (fmt (gradNorm (clipGradNorm #[#[3.0, 4.0], #[12.0]] 1.0)) 6)
+-- expect: 1.000000
+#eval IO.println (fmt (gradNorm #[#[3.0, 4.0], #[12.0]]) 1)
+-- expect: 13.0
+
+-- a store and a linear layer
+def lin : Linear 3 2 × Store := (Linear.init 3 2).run 5
+#eval lin.2.count
+-- expect: 8
+#eval (forwardWith lin.2 (do let x ← V.const (Tensor.ones [4, 3]); lin.1.apply x)).shape
+-- expect: [4, 2]
+#eval decide (Float.abs ((lin.1.w.get lin.2).max) ≤ 1.0 / Float.sqrt 3.0)
+-- expect: true
