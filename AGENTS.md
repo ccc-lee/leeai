@@ -9,7 +9,9 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `Rand.lee` a reproducible PRNG; `Ir.lee` the op IR (`Op`, `Node`), `Op.eval` (reference semantics) and
   `Op.vjp` (reverse rules); `Autograd.lee` the tracing tape (`G` monad, `V s` nodes, `backward`, `gradError`).
   A new op needs: a kernel in `Tensor.lee`, `Op` constructor + `eval` + `vjp` in `Ir.lee`, a `V.*` wrapper, and a
-  line in `tests/grad.lee`.
+  line in `tests/grad.lee`; also `Op.jvp` and a wrapper in `Ops.lee` (`tests/forward.lee`).
+- `Ops.lee`: `TensorOps m T` (instances `Id Tensor` = eval, `Id Dual` = forward, `G V` = reverse); generic
+  functions are wrapped as `ScalarFn s` (`⟨f⟩`) and run with `.eval`, `.jvp`, `.grad`.
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`); `examples/*.lee` (training runs) with `-- expect:`
@@ -30,4 +32,10 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Id` is not reducible: return `pure x`, not `x`, from an `Id` function.
 - `open V` inside `open Leeai` does not open `Leeai.V`: write `open Leeai.V`.
 - The unifier does not invert `convOut h ?k …`: pass `(kh := …)` explicitly when only the output shape is known.
+- With an abstract `T : Shape → Type`, the unifier cannot read shapes back from `T s` (T is not known to be
+  injective): ascribe `let y : T [..] ← …` and pass shape implicits (`(s := …)`, `(n := …)`) in generic code.
+- Lee is strict: a `let` in a `match`-heavy function is computed for every branch; wrap per-branch work in
+  `fun (_ : Unit) => …`.
+- Shape functions in result types must be `@[reducible]` and structurally recursive (`Shape.select`, not
+  `List.map`), or unification fails.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

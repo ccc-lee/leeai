@@ -240,3 +240,64 @@ def Op.vjp (op : Op) (s : Shape) (shs : List Shape) (xs : List (Array Float)) (o
   | .avgPool2d k => [avgPoolGrad (d sx 0) (d sx 1) (d sx 2) (d sx 3) k g]
 
 end Leeai
+
+namespace Leeai
+
+open Ir in
+/-- Forward mode: the tangent of the node, given the arguments' values `xs`,
+their tangents `dxs` and the node's value `out`. Linear ops apply
+themselves to the tangent. -/
+def Op.jvp (op : Op) (s : Shape) (shs : List Shape) (xs dxs : List (Array Float)) (out : Array Float) :
+    Array Float :=
+  let x := xs.getD 0 Array.empty
+  let y := xs.getD 1 Array.empty
+  let dx := dxs.getD 0 Array.empty
+  let dy := dxs.getD 1 Array.empty
+  let lin := fun (_ : Unit) => op.eval s shs [dx]
+  match op with
+  | .leaf => Array.empty
+  | .const => Array.mkArray s.numel 0.0
+  | .add => zipA (· + ·) dx dy
+  | .sub => zipA (· - ·) dx dy
+  | .mul => zipA (· + ·) (zipA (· * ·) dx y) (zipA (· * ·) x dy)
+  | .div => (Array.range out.size).map (fun k =>
+      let b := y.getD k 0.0
+      (dx.getD k 0.0 * b - x.getD k 0.0 * dy.getD k 0.0) / (b * b))
+  | .scale _ => lin ()
+  | .addScalar _ => dx
+  | .unary u => (Array.range out.size).map (fun k => dx.getD k 0.0 * u.d (x.getD k 0.0) (out.getD k 0.0))
+  | .broadcast => lin ()
+  | .sumTo => lin ()
+  | .matmul => zipA (· + ·) (op.eval s shs [dx, y]) (op.eval s shs [x, dy])
+  | .transpose => lin ()
+  | .permute _ => lin ()
+  | .reshape => dx
+  | .sumAxis _ => lin ()
+  | .maxAxis i =>
+    -- the tangent at each maximum: the adjoint rule with a one-hot adjoint, read back
+    let sx := shs.getD 0 []
+    let mask := maxAxisBack sx i x out (Array.mkArray out.size 1.0)
+    (Op.sumAxis i).eval s shs [zipA (· * ·) mask dx]
+  | .softmax =>
+    let dl := Tensor.lastDim s
+    (Array.range out.size).map (fun k =>
+      let r := k / dl
+      let t := (List.range dl).foldl (fun acc j => acc + out.getD (r * dl + j) 0.0 * dx.getD (r * dl + j) 0.0) 0.0
+      out.getD k 0.0 * (dx.getD k 0.0 - t))
+  | .logSoftmax =>
+    let dl := Tensor.lastDim s
+    (Array.range out.size).map (fun k =>
+      let r := k / dl
+      let t := (List.range dl).foldl (fun acc j =>
+        acc + Float.exp (out.getD (r * dl + j) 0.0) * dx.getD (r * dl + j) 0.0) 0.0
+      dx.getD k 0.0 - t)
+  | .gatherRows _ => lin ()
+  | .pick _ => lin ()
+  | .conv2d _ _ => zipA (· + ·) (op.eval s shs [dx, y]) (op.eval s shs [x, dy])
+  | .maxPool2d k =>
+    -- each output takes the tangent at its window's first maximum
+    let sx := shs.getD 0 []
+    (Array.range out.size).map (fun q => dx.getD (Tensor.poolArgmax x (Ir.d sx 2) (Ir.d sx 3) k q) 0.0)
+  | .avgPool2d _ => lin ()
+
+end Leeai

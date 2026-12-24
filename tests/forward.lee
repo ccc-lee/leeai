@@ -1,0 +1,92 @@
+-- One ordinary Lee function, three ways: evaluation, forward mode and reverse mode.
+-- Forward mode's directional derivative equals ⟨∇f, v⟩ from reverse mode for every op.
+import Leeai
+open Leeai
+open Leeai.Ops
+
+def rnd (s : Shape) (seed : Nat) : Tensor s := (Tensor.randn s 1.0 (Rng.seed seed)).1
+def pos (s : Shape) (seed : Nat) : Tensor s := (Tensor.rand s 0.5 2.0 (Rng.seed seed)).1
+
+/-- A small network written once, for any representation. -/
+def net {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (w : T [3, 4]) : m (T []) := do
+  let x ← const (rnd [2, 3] 1)
+  let h ← tanh (← matmul x w)
+  let y ← matmul h (← transpose w)
+  let l ← logSoftmax (← add y x)
+  let p ← pick l (Ix.ofList 2 [1, 2])
+  let s ← sum p
+  neg s
+
+def w0 := rnd [3, 4] 2
+def v0 := rnd [3, 4] 3
+
+#eval fmt (ScalarFn.eval ⟨net⟩ w0) 6 == fmt (ScalarFn.grad ⟨net⟩ w0).1 6
+-- expect: true
+-- ⟨∇f, v⟩ = f'(w; v)
+#eval Float.lt (Float.abs (ScalarFn.jvp ⟨net⟩ w0 v0 - Tensor.dot (ScalarFn.grad ⟨net⟩ w0).2 v0)) 1e-9
+-- expect: true
+
+/-- `f'(x; v) = ⟨∇f(x), v⟩` within `1e-9` (relative). -/
+def agree {s : Shape} (name : String) (f : ScalarFn s) (x : Tensor s) (seed : Nat) : String :=
+  let v := rnd s seed
+  let a := ScalarFn.jvp f x v
+  let b := Tensor.dot (ScalarFn.grad f x).2 v
+  if Float.lt (Float.abs (a - b)) (1e-9 * Float.max 1.0 (Float.abs b)) then name ++ " ok"
+  else name ++ " FAIL " ++ toString a ++ " " ++ toString b
+
+/-- Σ y ⊙ r for a fixed r. -/
+def dotR {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] {s : Shape} (y : T s) : m (T []) := do
+  let r ← const (rnd s 9)
+  sum (← mul y r)
+
+def x23 := rnd [2, 3] 1
+def p23 := pos [2, 3] 2
+
+def fDiv {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (x : T [2, 3]) : m (T []) := do
+  let c ← const x23; dotR (← div c x)
+def fUn {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (x : T [2, 3]) : m (T []) := do
+  let a ← exp (← tanh x); let b ← gelu (← silu (← sigmoid x)); let c ← sqrt (← addScalar 1.0 (← square (← relu x)))
+  dotR (← add (← add a b) c)
+def fLog {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (x : T [2, 3]) : m (T []) := do
+  dotR (← log (← scale 2.0 (← addScalar 1.0 x)))
+def fShape {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (x : T [2, 3]) : m (T []) := do
+  let a : T [3] ← sumAxis 0 x
+  let b : T [4, 3] ← broadcast a [4, 3]
+  let c : T [3, 4] ← transpose b
+  let c3 : T [3, 2, 2] ← reshape (s := [3, 4]) c [3, 2, 2] (by decide)
+  let c : T [2, 2, 3] ← permute (s := [3, 2, 2]) [1, 2, 0] c3
+  let d : T [2, 6] ← reshape (s := [4, 3]) b [2, 6] (by decide)
+  let e : T [6] ← sumTo d [6]
+  add (← dotR c) (← dotR e)
+def fMax {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (x : T [2, 3]) : m (T []) := do
+  let a : T [2] ← maxAxis 1 x
+  let b : T [2, 3] ← softmax x
+  let c : T [3, 2] ← broadcast a [3, 2]
+  let d : T [2, 3] ← transpose c
+  let e : T [3] ← sumAxis 0 b
+  dotR (← addRow d e)
+def fGather {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (x : T [3, 2]) : m (T []) := do
+  let g ← gatherRows x (Ix.ofList 4 [2, 0, 2, 1]); dotR (← pick g (Ix.ofList 4 [1, 0, 0, 1]))
+def fConv {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T] (w : T [2, 2, 3, 3]) : m (T []) := do
+  let x ← const (rnd [1, 2, 6, 6] 11)
+  let y : T [1, 2, 6, 6] ← conv2d (n := 1) (c := 2) (h := 6) (w := 6) (o := 2) (kh := 3) (kw := 3) 1 1 x w
+  let a : T [1, 2, 3, 3] ← maxPool2d (n := 1) (c := 2) (h := 6) (w := 6) 2 y
+  let b : T [1, 2, 2, 2] ← avgPool2d (n := 1) (c := 2) (h := 6) (w := 6) 3 y
+  let s ← mean a
+  let t ← dotR b
+  add s t
+
+#eval IO.println (agree "div" ⟨fDiv⟩ p23 4)
+-- expect: div ok
+#eval IO.println (agree "unary" ⟨fUn⟩ x23 4)
+-- expect: unary ok
+#eval IO.println (agree "log" ⟨fLog⟩ p23 4)
+-- expect: log ok
+#eval IO.println (agree "shape ops" ⟨fShape⟩ x23 4)
+-- expect: shape ops ok
+#eval IO.println (agree "max/softmax" ⟨fMax⟩ x23 4)
+-- expect: max/softmax ok
+#eval IO.println (agree "gather/pick" ⟨fGather⟩ (rnd [3, 2] 8) 4)
+-- expect: gather/pick ok
+#eval IO.println (agree "conv/pool" ⟨fConv⟩ (rnd [2, 2, 3, 3] 10) 4)
+-- expect: conv/pool ok

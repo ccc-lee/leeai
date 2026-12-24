@@ -101,8 +101,8 @@ def matmul {m k n : Nat} (a : V [m, k]) (b : V [k, n]) : G (V [m, n]) := op2 .ma
 
 def transpose {m n : Nat} (a : V [m, n]) : G (V [n, m]) := op1 .transpose a [n, m]
 
-def permute {s : Shape} (perm : List Nat) (a : V s) : G (V (perm.map s.dim)) :=
-  op1 (.permute perm) a (perm.map s.dim)
+def permute {s : Shape} (perm : List Nat) (a : V s) : G (V (s.select perm)) :=
+  op1 (.permute perm) a (s.select perm)
 
 def reshape {s : Shape} (a : V s) (b : Shape) (_ : Shape.numel s = Shape.numel b) : G (V b) :=
   op1 .reshape a b

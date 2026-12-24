@@ -33,6 +33,12 @@ namespace Shape
   | _ :: ds, 0, n => n :: ds
   | d :: ds, i + 1, n => d :: setDim ds i n
 
+/-- The axes `perm` of `s`, in that order (the shape of a permutation);
+`@[reducible]` so the unifier computes it. -/
+@[reducible] def select (s : Shape) : List Nat → Shape
+  | [] => []
+  | p :: ps => dim s p :: select s ps
+
 /-- Row-major strides: `strides [2, 3, 4] = [12, 4, 1]`. -/
 def strides : Shape → List Nat
   | [] => []

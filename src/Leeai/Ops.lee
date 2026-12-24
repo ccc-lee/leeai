@@ -1,0 +1,130 @@
+/-! Tensor operations over any representation. A Lee function written
+against `TensorOps m T` runs three ways from the same source:
+
+- `T = Tensor`, `m = Id`: evaluation;
+- `T = Dual`, `m = Id`: forward mode (each value carries a tangent);
+- `T = V`, `m = G`: reverse mode (the tape of `Leeai.Autograd`).
+
+So `jvp f x v` and `valueAndGrad f x` differentiate an ordinary function
+`f`, the way operator overloading does in other languages. -/
+import Leeai.Autograd
+
+namespace Leeai
+
+/-- A representation of tensors: constants and the IR's ops. -/
+class TensorOps (m : Type → Type) (T : Shape → Type) where
+  const : {s : Shape} → Tensor s → m (T s)
+  op1 : {s : Shape} → Op → T s → (r : Shape) → m (T r)
+  op2 : {s t : Shape} → Op → T s → T t → (r : Shape) → m (T r)
+
+def evalOp1 {s : Shape} (op : Op) (a : Tensor s) (r : Shape) : Id (Tensor r) :=
+  pure (Ir.T r (op.eval r [s] [a.data]))
+
+def evalOp2 {s t : Shape} (op : Op) (a : Tensor s) (b : Tensor t) (r : Shape) : Id (Tensor r) :=
+  pure (Ir.T r (op.eval r [s, t] [a.data, b.data]))
+
+def evalConst {s : Shape} (a : Tensor s) : Id (Tensor s) := pure a
+
+instance : TensorOps Id Tensor := ⟨evalConst, evalOp1, evalOp2⟩
+
+instance : TensorOps G V := ⟨V.const, V.op1, V.op2⟩
+
+/-- A value and its tangent (forward mode). -/
+structure Dual (s : Shape) where
+  val : Tensor s
+  tan : Tensor s
+
+namespace Dual
+
+def const {s : Shape} (a : Tensor s) : Id (Dual s) := pure ⟨a, Tensor.zeros s⟩
+
+def op1 {s : Shape} (op : Op) (a : Dual s) (r : Shape) : Id (Dual r) :=
+  let out := op.eval r [s] [a.val.data]
+  pure ⟨Ir.T r out, Ir.T r (op.jvp r [s] [a.val.data] [a.tan.data] out)⟩
+
+def op2 {s t : Shape} (op : Op) (a : Dual s) (b : Dual t) (r : Shape) : Id (Dual r) :=
+  let out := op.eval r [s, t] [a.val.data, b.val.data]
+  pure ⟨Ir.T r out, Ir.T r (op.jvp r [s, t] [a.val.data, b.val.data] [a.tan.data, b.tan.data] out)⟩
+
+end Dual
+
+instance : TensorOps Id Dual := ⟨Dual.const, Dual.op1, Dual.op2⟩
+
+/-! ## The operations, for every representation -/
+
+namespace Ops
+
+variable {m : Type → Type} [Monad m] {T : Shape → Type} [TensorOps m T]
+
+def const {s : Shape} (a : Tensor s) : m (T s) := TensorOps.const a
+
+def add {s : Shape} (a b : T s) : m (T s) := TensorOps.op2 .add a b s
+def sub {s : Shape} (a b : T s) : m (T s) := TensorOps.op2 .sub a b s
+def mul {s : Shape} (a b : T s) : m (T s) := TensorOps.op2 .mul a b s
+def div {s : Shape} (a b : T s) : m (T s) := TensorOps.op2 .div a b s
+def scale {s : Shape} (c : Float) (a : T s) : m (T s) := TensorOps.op1 (.scale c) a s
+def addScalar {s : Shape} (c : Float) (a : T s) : m (T s) := TensorOps.op1 (.addScalar c) a s
+def unary {s : Shape} (u : Unary) (a : T s) : m (T s) := TensorOps.op1 (.unary u) a s
+def neg {s : Shape} (a : T s) : m (T s) := unary .neg a
+def exp {s : Shape} (a : T s) : m (T s) := unary .exp a
+def log {s : Shape} (a : T s) : m (T s) := unary .log a
+def relu {s : Shape} (a : T s) : m (T s) := unary .relu a
+def sigmoid {s : Shape} (a : T s) : m (T s) := unary .sigmoid a
+def tanh {s : Shape} (a : T s) : m (T s) := unary .tanh a
+def sqrt {s : Shape} (a : T s) : m (T s) := unary .sqrt a
+def square {s : Shape} (a : T s) : m (T s) := unary .square a
+def gelu {s : Shape} (a : T s) : m (T s) := unary .gelu a
+def silu {s : Shape} (a : T s) : m (T s) := unary .silu a
+def broadcast {s : Shape} (a : T s) (b : Shape) : m (T b) := TensorOps.op1 .broadcast a b
+def sumTo {s : Shape} (a : T s) (b : Shape) : m (T b) := TensorOps.op1 .sumTo a b
+def matmul {i k j : Nat} (a : T [i, k]) (b : T [k, j]) : m (T [i, j]) := TensorOps.op2 .matmul a b [i, j]
+def transpose {i j : Nat} (a : T [i, j]) : m (T [j, i]) := TensorOps.op1 .transpose a [j, i]
+def permute {s : Shape} (perm : List Nat) (a : T s) : m (T (s.select perm)) :=
+  TensorOps.op1 (.permute perm) a (s.select perm)
+def reshape {s : Shape} (a : T s) (b : Shape) (_ : Shape.numel s = Shape.numel b) : m (T b) :=
+  TensorOps.op1 .reshape a b
+def sum {s : Shape} (a : T s) : m (T []) := sumTo a []
+def sumAxis {s : Shape} (i : Nat) (a : T s) : m (T (s.erase i)) := TensorOps.op1 (.sumAxis i) a (s.erase i)
+def maxAxis {s : Shape} (i : Nat) (a : T s) : m (T (s.erase i)) := TensorOps.op1 (.maxAxis i) a (s.erase i)
+def softmax {s : Shape} (a : T s) : m (T s) := TensorOps.op1 .softmax a s
+def logSoftmax {s : Shape} (a : T s) : m (T s) := TensorOps.op1 .logSoftmax a s
+def gatherRows {n d k : Nat} (a : T [n, d]) (ix : Ix k) : m (T [k, d]) :=
+  TensorOps.op1 (.gatherRows ix.data) a [k, d]
+def pick {i j : Nat} (a : T [i, j]) (ix : Ix i) : m (T [i]) := TensorOps.op1 (.pick ix.data) a [i]
+def conv2d {n c h w o kh kw : Nat} (stride pad : Nat) (x : T [n, c, h, w]) (wt : T [o, c, kh, kw]) :
+    m (T [n, o, Tensor.convOut h kh stride pad, Tensor.convOut w kw stride pad]) :=
+  TensorOps.op2 (.conv2d stride pad) x wt _
+def maxPool2d {n c h w : Nat} (k : Nat) (x : T [n, c, h, w]) : m (T [n, c, h / k, w / k]) :=
+  TensorOps.op1 (.maxPool2d k) x _
+def avgPool2d {n c h w : Nat} (k : Nat) (x : T [n, c, h, w]) : m (T [n, c, h / k, w / k]) :=
+  TensorOps.op1 (.avgPool2d k) x _
+
+def mean {s : Shape} (a : T s) : m (T []) := do
+  let t ← sum a
+  scale (1.0 / s.numel.toFloat) t
+
+def addRow {i j : Nat} (a : T [i, j]) (r : T [j]) : m (T [i, j]) := do
+  let rb ← broadcast r [i, j]
+  add a rb
+
+end Ops
+
+/-! ## Running a generic function -/
+
+/-- A function from a tensor to a scalar, for every representation. -/
+structure ScalarFn (s : Shape) : Type 1 where
+  run : {m : Type → Type} → [Monad m] → {T : Shape → Type} → [TensorOps m T] → T s → m (T [])
+
+/-- Evaluate. -/
+def ScalarFn.eval {s : Shape} (f : ScalarFn s) (x : Tensor s) : Float :=
+  (Id.run (@ScalarFn.run s f Id _ Tensor _ x)).item
+
+/-- Forward mode: the derivative of `f` at `x` in direction `v`. -/
+def ScalarFn.jvp {s : Shape} (f : ScalarFn s) (x v : Tensor s) : Float :=
+  (Id.run (@ScalarFn.run s f Id _ Dual _ ⟨x, v⟩)).tan.item
+
+/-- Reverse mode: the value and the gradient. -/
+def ScalarFn.grad {s : Shape} (f : ScalarFn s) (x : Tensor s) : Float × Tensor s :=
+  valueAndGrad (fun v => @ScalarFn.run s f G _ V _ v) x
+
+end Leeai

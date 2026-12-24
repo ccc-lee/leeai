@@ -234,8 +234,8 @@ def transpose {m n : Nat} (t : Tensor [m, n]) : Tensor [n, m] :=
   ofFn [n, m] (fun q => t.flat ((q % m) * n + q / m))
 
 /-- Axis `j` of the result is axis `perm[j]` of `t`. -/
-def permute {s : Shape} (perm : List Nat) (t : Tensor s) : Tensor (perm.map s.dim) :=
-  let r := perm.map s.dim
+def permute {s : Shape} (perm : List Nat) (t : Tensor s) : Tensor (s.select perm) :=
+  let r := s.select perm
   let st := Shape.strides s
   ofFn r (fun q =>
     let idx := Shape.unflatten r q
