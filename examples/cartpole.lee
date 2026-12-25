@@ -1,0 +1,49 @@
+-- Policy gradients on CartPole-v1 with nn networks (4 → 32 → 2, tanh): REINFORCE with normalized returns,
+-- and PPO (value network on returns/100, GAE, clipped surrogate, minibatches, observation normalization):
+-- it reaches the 500-step limit and its greedy policy solves the task (mean ≥ 475, gym's threshold).
+-- Writes the PPO learning curve (build/cartpole-curve.svg) and an animation of a greedy episode
+-- (build/cartpole.html).
+import Leeai
+open Leeai
+open Leeai.World
+
+def argmaxA (a : Array Float) : Nat :=
+  ((Array.range a.size).foldl (fun (acc : Nat × Float) i =>
+    if Float.lt acc.2 (a.getD i 0.0) then (i, a.getD i 0.0) else acc) (0, -1.0e300)).1
+
+def curveSvg (ys : Array Float) : String :=
+  let w := 480.0
+  let h := 240.0
+  let n := Nat.max 2 ys.size
+  let pts := (List.range ys.size).map (fun k =>
+    s!"{fmt (40.0 + k.toFloat * (w - 60.0) / (n - 1).toFloat) 1},{fmt (h - 30.0 - ys.getD k 0.0 * (h - 50.0) / 500.0) 1}")
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"480\" height=\"240\"><rect width=\"480\" height=\"240\" fill=\"white\"/>" ++
+  "<line x1=\"40\" y1=\"210\" x2=\"460\" y2=\"210\" stroke=\"black\"/><line x1=\"40\" y1=\"20\" x2=\"40\" y2=\"210\" stroke=\"black\"/>" ++
+  "<text x=\"4\" y=\"24\" font-size=\"11\">500</text><text x=\"200\" y=\"232\" font-size=\"11\">PPO batch</text>" ++
+  "<polyline fill=\"none\" stroke=\"#2563eb\" stroke-width=\"2\" points=\"" ++ " ".intercalate pts ++ "\"/></svg>"
+
+def main : IO Unit := do
+  let t0 ← IO.monoMsNow
+  let ((_, _), rc) := reinforce cartPole 4 2 { batches := 40 } 3
+  let t1 ← IO.monoMsNow
+  IO.eprintln s!"REINFORCE mean episode length per batch: {(rc.toList.map (fun x => fmt x 0))} ({t1 - t0} ms)"
+  let (((pi, _), st, norm), pc) := ppo cartPole 4 2 { batches := 40 } 5
+  let t2 ← IO.monoMsNow
+  IO.eprintln s!"PPO mean episode length per batch: {(pc.toList.map (fun x => fmt x 0))} ({t2 - t1} ms)"
+  let greedy := fun (o : Array Float) (g : Rng) => (argmaxA (pi.logits1 st (norm.apply o)), g)
+  let lens := (List.range 5).map (fun k =>
+    let ((_, as, _), _) := cartPole.rollout greedy (Rng.seed (100 + k))
+    as.size)
+  IO.eprintln s!"greedy PPO episodes: {lens}"
+  let ((frames, _, _), _) := cartPole.rollout greedy (Rng.seed 100)
+  IO.FS.writeFile "build/cartpole.html" (cartPoleHtml frames)
+  IO.FS.writeFile "build/cartpole-curve.svg" (curveSvg pc)
+  let firstR := rc.getD 0 0.0
+  let bestR := rc.foldl Float.max 0.0
+  IO.println s!"REINFORCE improves at least 3×: {decide (bestR ≥ 3.0 * firstR)}"
+  let mean := (lens.foldl (· + ·) 0).toFloat / 5.0
+  IO.println s!"PPO reaches the 500-step limit while training: {pc.any (fun x => x == 500.0)}"
+  IO.println s!"PPO greedy policy solves CartPole-v1 (mean ≥ 475): {decide (mean ≥ 475.0)}"
+-- expect: REINFORCE improves at least 3×: true
+-- expect: PPO reaches the 500-step limit while training: true
+-- expect: PPO greedy policy solves CartPole-v1 (mean ≥ 475): true

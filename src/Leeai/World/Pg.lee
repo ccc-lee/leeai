@@ -1,0 +1,283 @@
+/-! Policy-gradient agents on the nn library: a categorical MLP policy (`tanh` hidden layer), REINFORCE
+with normalized returns as the baseline, and PPO (a value network, GAE, the clipped surrogate,
+several epochs per batch, running observation normalization). Losses are built from the existing
+IR operations, so their gradients come from the tape (`min` and `clip` through `abs` and `relu`). -/
+import Leeai.Nn
+import Leeai.World.Env
+
+namespace Leeai.World
+
+open Leeai.V
+
+/-- An MLP `i → h → o` with `tanh`. -/
+structure Mlp (i h o : Nat) where
+  l1 : Linear i h
+  l2 : Linear h o
+
+def Mlp.init (i h o : Nat) : Init (Mlp i h o) := do
+  let l1 ← Linear.init i h
+  let l2 ← Linear.init h o
+  return ⟨l1, l2⟩
+
+def Mlp.apply {i h o n : Nat} (m : Mlp i h o) (x : V [n, i]) : G (V [n, o]) := do
+  let a ← m.l1.apply x
+  let t ← V.tanh a
+  m.l2.apply t
+
+def rows {n d : Nat} (xs : Array (Array Float)) : Tensor [n, d] :=
+  Tensor.ofArray [n, d] (xs.foldl (fun acc x => acc ++ x) Array.empty)
+
+/-- Sample from the softmax of `logits`. -/
+def sampleCat (logits : Array Float) (g : Rng) : Nat × Rng :=
+  let mx := logits.foldl Float.max (-1.0e300)
+  let es := logits.map (fun l => Float.exp (l - mx))
+  let z := es.foldl (· + ·) 0.0
+  let (u, g) := g.uniform
+  let pick := ((List.range es.size).foldl (fun (acc : Nat × Float × Bool) k =>
+    if acc.2.2 then acc else
+    let c := acc.2.1 + es.getD k 0.0 / z
+    if u < c then (k, c, true) else (k, c, false)) (0, 0.0, false))
+  (if pick.2.2 then pick.1 else es.size - 1, g)
+
+/-- The policy's logits for one observation. -/
+def Mlp.logits1 {i h o : Nat} (m : Mlp i h o) (st : Store) (x : Array Float) : Array Float :=
+  (forwardWith st (do
+    let xv ← V.const (Tensor.ofArray [1, i] x)
+    m.apply xv)).data
+
+/-- Discounted returns `G_t = r_t + γ G_{t+1}`. -/
+def discounted (rs : Array Float) (gamma : Float) : Array Float :=
+  (rs.toList.reverse.foldl (fun (acc : List Float × Float) r =>
+    let gt := r + gamma * acc.2
+    (gt :: acc.1, gt)) ([], 0.0)).1.toArray
+
+def normalize (xs : Array Float) : Array Float :=
+  let n := Nat.max 1 xs.size
+  let m := xs.foldl (· + ·) 0.0 / n.toFloat
+  let v := xs.foldl (fun s x => s + (x - m) * (x - m)) 0.0 / n.toFloat
+  xs.map (fun x => (x - m) / (Float.sqrt v + 1e-8))
+
+/-- `-mean(log π(a_t | s_t) · w_t)`: the policy-gradient loss of a batch. -/
+def pgLoss {i h o n : Nat} (m : Mlp i h o) (obs : Tensor [n, i]) (acts : Ix n) (w : Tensor [n]) : G (V []) := do
+  let x ← V.const obs
+  let lg ← m.apply x
+  let lp ← V.logSoftmax lg
+  let p ← V.pick lp acts
+  let wv ← V.const w
+  let pw ← V.mul p wv
+  let mn ← V.mean pw
+  V.neg mn
+
+structure PgOptions where
+  hidden : Nat := 32
+  episodesPerBatch : Nat := 8
+  batches : Nat := 60
+  gamma : Float := 0.99
+  lr : Float := 1e-2
+
+/-- One episode of the stochastic policy. -/
+def Mlp.episode {i h o : Nat} (m : Mlp i h o) (st : Store) (e : Env) (g : Rng) :
+    (Array (Array Float) × Array Nat × Array Float) × Rng :=
+  e.rollout (fun x g => sampleCat (m.logits1 st x) g) g
+
+/-- REINFORCE: per batch, sample episodes, weight each log-probability by its normalized return, take one
+Adam step. Returns the store and the mean episode length (return) of every batch. -/
+def reinforce (e : Env) (i o : Nat) (opt : PgOptions) (seed : Nat) : (Mlp i opt.hidden o × Store) × Array Float := Id.run do
+  let (m, st0) := (Mlp.init i opt.hidden o).run seed
+  let mut st := st0
+  let mut optim := Optim.new Method.adamDefault (Schedule.constant opt.lr)
+  let mut g := Rng.seed (seed + 1)
+  let mut curve : Array Float := Array.empty
+  for _ in List.range opt.batches do
+    let mut obs : Array (Array Float) := Array.empty
+    let mut acts : Array Nat := Array.empty
+    let mut ws : Array Float := Array.empty
+    let mut total := 0.0
+    for _ in List.range opt.episodesPerBatch do
+      let ((os, as, rs), g') := m.episode st e g
+      g := g'
+      obs := obs ++ os
+      acts := acts ++ as
+      ws := ws ++ discounted rs opt.gamma
+      total := total + rs.foldl (· + ·) 0.0
+    curve := curve.push (total / opt.episodesPerBatch.toFloat)
+    let n := obs.size
+    let w := normalize ws
+    let (_, gs) := lossAndGrad st (pgLoss m (rows (n := n) (d := i) obs) ⟨acts⟩ (Tensor.ofArray [n] w))
+    let (o', st') := optim.step st gs
+    optim := o'
+    st := st'
+  return ((m, st), curve)
+
+/-! ## PPO -/
+
+/-- `min(a, b) = (a + b - |a - b|) / 2`. -/
+def vmin {s : Shape} (a b : V s) : G (V s) := do
+  let d ← V.sub a b
+  let ad ← V.abs d
+  let sm ← V.add a b
+  let r ← V.sub sm ad
+  V.scale 0.5 r
+
+/-- `clip(x, lo, hi) = lo + relu(x - lo) - relu(x - hi)`. -/
+def vclip {s : Shape} (x : V s) (lo hi : Float) : G (V s) := do
+  let a ← V.addScalar (-lo) x
+  let ra ← V.relu a
+  let b ← V.addScalar (-hi) x
+  let rb ← V.relu b
+  let d ← V.sub ra rb
+  V.addScalar lo d
+
+/-- PPO's loss: the clipped surrogate plus `c · mse(value, return)`. -/
+def ppoLoss {i h o n : Nat} (pi : Mlp i h o) (vf : Mlp i h 1) (obs : Tensor [n, i]) (acts : Ix n)
+    (oldLp adv ret : Tensor [n]) (eps c : Float) : G (V []) := do
+  let x ← V.const obs
+  let lg ← pi.apply x
+  let lsm ← V.logSoftmax lg
+  let lp ← V.pick lsm acts
+  let olp ← V.const oldLp
+  let d ← V.sub lp olp
+  let ratio ← V.exp d
+  let av ← V.const adv
+  let s1 ← V.mul ratio av
+  let rc ← vclip ratio (1.0 - eps) (1.0 + eps)
+  let s2 ← V.mul rc av
+  let sur ← vmin s1 s2
+  let ms ← V.mean sur
+  let pl ← V.neg ms
+  let v ← vf.apply x
+  let vflat ← V.op1 .reshape v [n]
+  let rv ← V.const ret
+  let vl ← mseLoss vflat rv
+  let vc ← V.scale c vl
+  V.add pl vc
+
+/-- Running mean and variance of observations (Welford), for normalization. -/
+structure ObsNorm where
+  count : Float
+  mean : Array Float
+  m2 : Array Float
+
+def ObsNorm.init (d : Nat) : ObsNorm := ⟨1e-4, Array.mkArray d 0.0, Array.mkArray d 1.0⟩
+
+def ObsNorm.add (n : ObsNorm) (x : Array Float) : ObsNorm :=
+  let c := n.count + 1.0
+  let mean := (Array.range x.size).map (fun k => n.mean.getD k 0.0 + (x.getD k 0.0 - n.mean.getD k 0.0) / c)
+  let m2 := (Array.range x.size).map (fun k =>
+    n.m2.getD k 0.0 + (x.getD k 0.0 - n.mean.getD k 0.0) * (x.getD k 0.0 - mean.getD k 0.0))
+  ⟨c, mean, m2⟩
+
+def ObsNorm.apply (n : ObsNorm) (x : Array Float) : Array Float :=
+  if n.count < 1.0 then x else
+  (Array.range x.size).map (fun k =>
+    let v := n.m2.getD k 1.0 / n.count
+    let z := (x.getD k 0.0 - n.mean.getD k 0.0) / Float.sqrt (v + 1e-8)
+    Float.max (-10.0) (Float.min 10.0 z))
+
+structure PpoOptions where
+  hidden : Nat := 32
+  stepsPerBatch : Nat := 1024
+  batches : Nat := 30
+  epochs : Nat := 10
+  minibatch : Nat := 64
+  gamma : Float := 0.99
+  lambda : Float := 0.95
+  clipEps : Float := 0.2
+  valueCoef : Float := 0.5
+  lr : Float := 3e-4
+  normObs : Bool := true
+  /-- The value network predicts returns divided by this (returns reach `1/(1-γ)`; Adam's steps are ~lr). -/
+  valueScale : Float := 100.0
+
+/-- Generalized advantage estimates and returns for one trajectory segment ending in `done`
+(or cut off, bootstrapping from `lastV`). -/
+def gae (rs vs : Array Float) (lastV : Float) (done : Bool) (gamma lambda : Float) : Array Float × Array Float :=
+  let n := rs.size
+  let r := (List.range n).reverse.foldl (fun (acc : List Float × Float × Float) t =>
+    let next := if t + 1 == n then (if done then 0.0 else lastV) else vs.getD (t + 1) 0.0
+    let delta := rs.getD t 0.0 + gamma * next - vs.getD t 0.0
+    let a := delta + gamma * lambda * acc.2.1
+    (a :: acc.1, a, 0.0)) ([], 0.0, 0.0)
+  let adv := r.1.toArray
+  (adv, (Array.range n).map (fun t => adv.getD t 0.0 + vs.getD t 0.0))
+
+/-- PPO with `stepsPerBatch` environment steps per batch, then `epochs` passes of shuffled minibatch Adam steps. Returns the
+networks, the store, the observation normalizer and the mean length of the episodes that ended in each batch. -/
+def ppo (e : Env) (i o : Nat) (opt : PpoOptions) (seed : Nat) :
+    ((Mlp i opt.hidden o × Mlp i opt.hidden 1) × Store × ObsNorm) × Array Float := Id.run do
+  let ((pi, vf), st0) := (do
+    let p ← Mlp.init i opt.hidden o
+    let v ← Mlp.init i opt.hidden 1
+    return (p, v) : Init (Mlp i opt.hidden o × Mlp i opt.hidden 1)).run seed
+  let mut st := st0
+  let updates := opt.batches * opt.epochs * ((opt.stepsPerBatch + opt.minibatch - 1) / opt.minibatch)
+  let mut optim := Optim.new Method.adamDefault (fun t => opt.lr * (1.0 - t.toFloat / updates.toFloat))
+  let mut g := Rng.seed (seed + 1)
+  let mut norm := ObsNorm.init i
+  let (o0, g0) := e.reset g
+  g := g0
+  let mut ob := o0
+  let mut epLen := 0
+  let mut curve : Array Float := Array.empty
+  for _ in List.range opt.batches do
+    let mut obs : Array (Array Float) := Array.empty
+    let mut acts : Array Nat := Array.empty
+    let mut lps : Array Float := Array.empty
+    let mut advs : Array Float := Array.empty
+    let mut rets : Array Float := Array.empty
+    let mut segR : Array Float := Array.empty
+    let mut segV : Array Float := Array.empty
+    let mut lens : Array Float := Array.empty
+    for k in List.range opt.stepsPerBatch do
+      if opt.normObs then norm := norm.add ob
+      let x := norm.apply ob
+      let lg := pi.logits1 st x
+      let vv := opt.valueScale * (vf.logits1 st x).getD 0 0.0
+      let (a, g1) := sampleCat lg g
+      let mx := lg.foldl Float.max (-1.0e300)
+      let lse := mx + Float.log (lg.foldl (fun s l => s + Float.exp (l - mx)) 0.0)
+      let (r, g2) := e.stepN ob a epLen g1
+      g := g2
+      obs := obs.push x
+      acts := acts.push a
+      lps := lps.push (lg.getD a 0.0 - lse)
+      segR := segR.push r.reward
+      segV := segV.push vv
+      epLen := epLen + 1
+      let ended := r.terminated || r.truncated
+      if ended || k + 1 == opt.stepsPerBatch then
+        let lastV := opt.valueScale * (vf.logits1 st (norm.apply r.obs)).getD 0 0.0
+        let (ad, rt) := gae segR segV lastV r.terminated opt.gamma opt.lambda
+        advs := advs ++ ad
+        rets := rets ++ rt
+        segR := (Array.empty : Array Float)
+        segV := (Array.empty : Array Float)
+      if ended then
+        lens := lens.push epLen.toFloat
+        epLen := 0
+        let (o', g3) := e.reset g
+        ob := o'
+        g := g3
+      else
+        ob := r.obs
+    curve := curve.push (if lens.isEmpty then epLen.toFloat else lens.foldl (· + ·) 0.0 / lens.size.toFloat)
+    let n := obs.size
+    let advN := normalize advs
+    for _ in List.range opt.epochs do
+      let (perm, g4) := Rng.perm n g
+      g := g4
+      for b in List.range ((n + opt.minibatch - 1) / opt.minibatch) do
+        let ix := perm.extract (b * opt.minibatch) (Nat.min n (b * opt.minibatch + opt.minibatch))
+        let k := ix.size
+        let pickF := fun (xs : Array Float) => ix.map (fun j => xs.getD j 0.0)
+        let obsT := rows (n := k) (d := i) (ix.map (fun j => obs.getD j Array.empty))
+        let acB : Ix k := ⟨ix.map (fun j => acts.getD j 0)⟩
+        let loss := ppoLoss pi vf obsT acB (Tensor.ofArray [k] (pickF lps)) (Tensor.ofArray [k] (pickF advN))
+          (Tensor.ofArray [k] ((pickF rets).map (fun r => r / opt.valueScale))) opt.clipEps opt.valueCoef
+        let (_, gs) := lossAndGrad st loss
+        let (o', st') := optim.step st gs
+        optim := o'
+        st := st'
+  return (((pi, vf), st, norm), curve)
+
+end Leeai.World

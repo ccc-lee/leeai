@@ -1,0 +1,58 @@
+/-! A bridge to Python's gymnasium through `IO.Process.output` (one batch process per call: Lee has no
+interactive pipes, lee-requests #13, so a closed-loop agent cannot drive gymnasium step by step yet).
+`replay` runs an open-loop action sequence in gymnasium from a given initial state and returns its
+observations, rewards and termination flags, for comparing leeai's environments with the reference. -/
+import Leeai.World.Env
+
+namespace Leeai.World.Gym
+
+/-- The Python program: argv = env name, initial state (comma-separated, or `-` for `reset(seed=0)`),
+actions (comma-separated); prints one line `obs…;reward;terminated` per step. -/
+def script : String :=
+  "import sys, numpy as np, gymnasium as gym\n" ++
+  "name, init, acts = sys.argv[1], sys.argv[2], sys.argv[3]\n" ++
+  "e = gym.make(name); e.reset(seed=0)\n" ++
+  "if init != '-': e.unwrapped.state = np.array([float(v) for v in init.split(',')])\n" ++
+  "for a in [int(v) for v in acts.split(',') if v]:\n" ++
+  "    o, r, term, trunc, _ = e.step(a)\n" ++
+  "    o = np.atleast_1d(np.asarray(o, dtype=np.float64))\n" ++
+  "    print(','.join(repr(float(v)) for v in o) + ';' + repr(float(r)) + ';' + str(bool(term)))\n" ++
+  "    if term or trunc: break\n"
+
+def python : IO String := do
+  return (← IO.getEnv "LEEAI_PYTHON").getD "python3"
+
+/-- A decimal (`-1.5e-3` style, as Python's `repr` prints) as a float. -/
+def parseFloat (s : String) : Float :=
+  let (neg, body) := if s.startsWith "-" then (true, s.drop 1) else (false, s)
+  let parts := body.splitOn "e"
+  let mant := parts.getD 0 "0"
+  let ex := parts.getD 1 "0"
+  let ip := (mant.splitOn ".").getD 0 "0"
+  let fp := (mant.splitOn ".").getD 1 ""
+  let digits := (ip ++ fp).toList.foldl (fun (acc : Float) c => acc * 10.0 + (c.toNat - 48).toFloat) 0.0
+  let (eneg, eb) := if ex.startsWith "-" then (true, ex.drop 1) else (false, (if ex.startsWith "+" then ex.drop 1 else ex))
+  let e := eb.toList.foldl (fun (acc : Nat) c => acc * 10 + (c.toNat - 48)) 0
+  let p := if eneg then -(e.toFloat) - fp.length.toFloat else e.toFloat - fp.length.toFloat
+  let v := digits * Float.pow 10.0 p
+  if neg then -v else v
+
+/-- Run `acts` in gymnasium's `name` from `init` (`none`: `reset(seed=0)`). -/
+def replay (name : String) (init : Option (Array Float)) (acts : List Nat) :
+    IO (Except String (Array (Array Float × Float × Bool))) := do
+  let initS := match init with
+    | some xs => ",".intercalate (xs.toList.map toString)
+    | none => "-"
+  let actS := ",".intercalate (acts.map toString)
+  let py ← python
+  let r ← IO.Process.output { cmd := py, args := ["-c", script, name, initS, actS], stdin := "", cwd := none }
+  match r with
+  | .error e => return .error (toString e)
+  | .ok out =>
+    if out.exitCode != 0 then return .error out.stderr
+    let lines := (out.stdout.splitOn "\n").filter (fun l => l != "")
+    return .ok (lines.toArray.map (fun l =>
+      let f := l.splitOn ";"
+      (((f.getD 0 "").splitOn ",").toArray.map parseFloat, parseFloat (f.getD 1 "0"), f.getD 2 "" == "True")))
+
+end Leeai.World.Gym

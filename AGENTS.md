@@ -41,6 +41,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   optimizer, an `scf.for` over the steps) to one program; `Mlir.forward` evaluates a model through MLIR. `IntData` can hold token sequences (`xVocab`, `yLen`,
   padding labels ≥ `classes`) for `crossEntropyMasked`. Trace for
   compiling on `Store.recordTape` (nodes only, no values computed).
+- `World/`: `CartPole`, `FrozenLake` (pure), `Env` (`make`, `Handle` with `IO.Ref`, `rollout`), `Agents` (Q-learning),
+  `Pg` (REINFORCE, PPO on nn), `Gym` (gymnasium through `IO.Process.output`; open-loop only, lee-requests #13).
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
@@ -57,8 +59,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Never edit the lee repo: write needs into `doc/lee-requests.md` and work around them.
 - Machine: 8 GB iMac, no NVIDIA GPU. Datasets and weights may be downloaded without asking (user, 2026-12-25);
   ask before installing MLIR/LLVM/GPU toolchains. Data goes in `data/` (gitignored).
-- Commits: `<area>: <what changed>`, one per version step; mark the version ✅ in the roadmap. Don't push
-  without the user's OK.
+- Commits: `<area>: <what changed>`, one per version step; mark the version ✅ in the roadmap, then push (user, 2026-12-25: "每版完成都 commit + push").
 
 ## Lee quirks met so far
 
