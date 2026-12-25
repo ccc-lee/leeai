@@ -1,0 +1,152 @@
+/-! Clustering and decomposition (scikit-learn's `KMeans` and `PCA`). `KMeans` seeds with k-means++
+(greedy, `2 + ⌊ln k⌋` candidates per center, as scikit-learn; the draws come from `Leeai.Rng`, so they are
+not numpy's), runs Lloyd's iterations, keeps the best of `nInit` runs by inertia. `PCA` diagonalizes the
+covariance with `Linalg.eigh`; component signs follow scikit-learn's `svd_flip` (the largest absolute
+entry of each component is positive). -/
+import Leeai.Ml.Base
+import Leeai.Linalg
+
+namespace Leeai.Ml
+open Leeai.Tensor
+
+/-- The squared distance from row `i` of `x` to row `c` of the centers `cs` (flat, `d` columns). -/
+def dist2To {n d : Nat} (x : Tensor [n, d]) (i : Nat) (cs : Array Float) (c : Nat) : Float :=
+  (List.range d).foldl (fun s j => let v := x.flat (i * d + j) - cs.getD (c * d + j) 0.0; s + v * v) 0.0
+
+def nearestCenter {n d : Nat} (x : Tensor [n, d]) (k : Nat) (cs : Array Float) (i : Nat) : Nat × Float :=
+  (List.range k).foldl (fun (best : Nat × Float) c =>
+    let v := dist2To x i cs c
+    if Float.lt v best.2 then (c, v) else best) (0, Float.inf)
+
+/-- A fitted `KMeans`. -/
+structure KMeans (d : Nat) where
+  k : Nat
+  centers : Array Float
+  labels : Array Nat
+  inertia : Float
+  nIter : Nat
+
+namespace KMeans
+
+structure Params where
+  nClusters : Nat := 8
+  nInit : Nat := 1
+  maxIter : Nat := 300
+  tol : Float := 1e-4
+  seed : Nat := 0
+
+def rowOf {n d : Nat} (x : Tensor [n, d]) (i : Nat) : Array Float := (Array.range d).map (fun j => x.flat (i * d + j))
+
+/-- The index `i` with `Σ_{j ≤ i} w_j > u` (sampling proportional to `w`). -/
+def pickWeighted (w : Array Float) (u : Float) : Nat :=
+  let total := w.foldl (· + ·) 0.0
+  let idx := (List.range w.size).foldl (fun (acc : Float × Option Nat) i =>
+    match acc.2 with
+    | some _ => acc
+    | none =>
+      let s := acc.1 + w.getD i 0.0
+      if Float.lt (u * total) s then (s, some i) else (s, none)) (0.0, none)
+  idx.2.getD (w.size - 1)
+
+/-- One k-means++ center: try `trials` candidates, keep the one that lowers the potential most. -/
+def ppStep {n d : Nat} (x : Tensor [n, d]) (trials : Nat) (st : Array Float × Array Float × Rng) (_ : Nat) :
+    Array Float × Array Float × Rng :=
+  let (cs, closest, g) := st
+  let (best, g) := (List.range trials).foldl (fun (acc : (Float × Array Float × Array Float) × Rng) _ =>
+    let (u, g) := acc.2.uniform
+    let cand := pickWeighted closest u
+    let row := rowOf x cand
+    let newClosest := (Array.range n).map (fun i => Float.min (closest.getD i 0.0) (dist2To x i row 0))
+    let pot := newClosest.foldl (· + ·) 0.0
+    if Float.lt pot acc.1.1 then ((pot, row, newClosest), g) else (acc.1, g)) ((Float.inf, #[], closest), g)
+  (cs ++ best.2.1, best.2.2, g)
+
+def initPP {n d : Nat} (x : Tensor [n, d]) (k : Nat) (g : Rng) : Array Float × Rng :=
+  let (first, g) := g.below n
+  let c0 := rowOf x first
+  let closest := (Array.range n).map (fun i => dist2To x i c0 0)
+  let trials := 2 + (Float.log k.toFloat).floor.toNat
+  let (cs, _, g) := (List.range (k - 1)).foldl (ppStep x trials) (c0, closest, g)
+  (cs, g)
+
+/-- New centers: the means of the assigned rows (an empty cluster keeps its center). -/
+def updateCenters {n d : Nat} (x : Tensor [n, d]) (k : Nat) (labels : Array Nat) (old : Array Float) : Array Float :=
+  let sums := (List.range n).foldl (fun (acc : Array Float × Array Nat) i =>
+    let c := labels.getD i 0
+    let s := (List.range d).foldl (fun a j => a.set! (c * d + j) (a.getD (c * d + j) 0.0 + x.flat (i * d + j))) acc.1
+    (s, acc.2.set! c (acc.2.getD c 0 + 1))) (Array.mkArray (k * d) 0.0, Array.mkArray k 0)
+  (Array.range (k * d)).map (fun t =>
+    let cnt := sums.2.getD (t / d) 0
+    if cnt == 0 then old.getD t 0.0 else sums.1.getD t 0.0 / cnt.toFloat)
+
+def assign {n d : Nat} (x : Tensor [n, d]) (k : Nat) (cs : Array Float) : Array Nat × Float :=
+  let r := (Array.range n).map (nearestCenter x k cs)
+  (r.map (·.1), r.foldl (fun s p => s + p.2) 0.0)
+
+/-- Lloyd's iterations until the centers move less than `tol` (scaled by the data's mean variance). -/
+def lloyd {n d : Nat} (x : Tensor [n, d]) (k maxIter : Nat) (tol : Float) (cs0 : Array Float) : KMeans d :=
+  let r := (List.range maxIter).foldl (fun (acc : Array Float × Nat × Bool) _ =>
+    if acc.2.2 then acc else
+    let (labels, _) := assign x k acc.1
+    let cs := updateCenters x k labels acc.1
+    let shift := (List.range (k * d)).foldl (fun s t => let v := cs.getD t 0.0 - acc.1.getD t 0.0; s + v * v) 0.0
+    (cs, acc.2.1 + 1, Float.le shift tol)) (cs0, 0, false)
+  let (labels, inertia) := assign x k r.1
+  { k := k, centers := r.1, labels := labels, inertia := inertia, nIter := r.2.1 }
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) : KMeans d :=
+  let vars := colVars x
+  let tol := p.tol * (vars.data.foldl (· + ·) 0.0) / (Nat.max 1 d).toFloat
+  let runs := (List.range (Nat.max 1 p.nInit)).foldl (fun (acc : Option (KMeans d) × Rng) _ =>
+    let (cs, g) := initPP x p.nClusters acc.2
+    let m := lloyd x p.nClusters p.maxIter tol cs
+    match acc.1 with
+    | some b => (if Float.lt m.inertia b.inertia then some m else some b, g)
+    | none => (some m, g)) (none, Rng.seed (p.seed + 1))
+  runs.1.getD { k := p.nClusters, centers := #[], labels := #[], inertia := 0.0, nIter := 0 }
+
+def predict {n d : Nat} (m : KMeans d) (x : Tensor [n, d]) : Array Nat := (assign x m.k m.centers).1
+
+/-- Cluster sizes, sorted (labels themselves depend on the seeding). -/
+def sizes {d : Nat} (m : KMeans d) : Array Nat :=
+  ((List.range m.k).map (fun c => (m.labels.filter (· == c)).size)).toArray.qsort (· < ·)
+
+end KMeans
+
+/-- A fitted `PCA` with `k` components. -/
+structure PCA (d k : Nat) where
+  mean : Tensor [d]
+  components : Tensor [k, d]
+  explainedVariance : Tensor [k]
+  explainedVarianceRatio : Tensor [k]
+
+namespace PCA
+
+def fit {n d : Nat} (k : Nat) (x : Tensor [n, d]) : PCA d k :=
+  let mu := colMeans x
+  let xc := centerRows x mu
+  let cov := (matmul (transpose xc) xc).scale (1.0 / (Nat.max 1 (n - 1)).toFloat)
+  let (vals, vecs) := Linalg.eigh cov
+  -- eigenvalues ascending or not: order by value, largest first
+  let order := ((List.range d).toArray.qsort (fun a b => Float.lt (vals.flat b) (vals.flat a)))
+  let total := vals.data.foldl (· + ·) 0.0
+  let comp := fun (c j : Nat) => vecs.flat (j * d + order.getD c 0)
+  let sign := fun (c : Nat) =>
+    let jm := (List.range d).foldl (fun b j => if Float.lt (Float.abs (comp c b)) (Float.abs (comp c j)) then j else b) 0
+    if Float.lt (comp c jm) 0.0 then -1.0 else 1.0
+  let ev := Tensor.ofFn [k] (fun c => vals.flat (order.getD c 0))
+  { mean := mu,
+    components := Tensor.ofFn [k, d] (fun t => sign (t / d) * comp (t / d) (t % d)),
+    explainedVariance := ev,
+    explainedVarianceRatio := ev.scale (1.0 / total) }
+
+def transform {n d k : Nat} (m : PCA d k) (x : Tensor [n, d]) : Tensor [n, k] :=
+  matmul (centerRows x m.mean) (transpose m.components)
+
+def inverseTransform {n d k : Nat} (m : PCA d k) (z : Tensor [n, k]) : Tensor [n, d] :=
+  let r := matmul z m.components
+  Tensor.ofFn [n, d] (fun t => r.flat t + m.mean.flat (t % d))
+
+end PCA
+
+end Leeai.Ml

@@ -1,0 +1,107 @@
+/-! Linear support vector classification (scikit-learn's `sklearn.svm.LinearSVC`): the squared hinge loss
+`½‖w‖² + C Σ max(0, 1 - yᵢ (w·xᵢ + b))²` with the intercept penalized like a weight (liblinear's
+`intercept_scaling = 1`), solved as liblinear does, by dual coordinate descent (in index order rather than
+a random one); one-vs-rest for more than two classes. -/
+import Leeai.Ml.Metrics
+
+namespace Leeai.Ml
+
+/-- The state of a sweep: weights, dual variables, and the largest and smallest projected gradient. -/
+structure SweepSt where
+  w : Array Float
+  alpha : Array Float
+  pgMax : Float
+  pgMin : Float
+
+def svcXi {n d : Nat} (x : Tensor [n, d]) (bias : Float) (i j : Nat) : Float :=
+  if j == d then bias else x.flat (i * d + j)
+
+/-- The coordinate step for sample `i`. -/
+def svcStep {n d : Nat} (x : Tensor [n, d]) (ys : Array Float) (dii bias : Float) (qd : Array Float)
+    (st : SweepSt) (i : Nat) : SweepSt :=
+  let q := d + 1
+  let yv := ys.getD i 0.0
+  let ai := st.alpha.getD i 0.0
+  let g := yv * (List.range q).foldl (fun s j => s + st.w.getD j 0.0 * svcXi x bias i j) 0.0 - 1.0 + ai * dii
+  let pg := if ai == 0.0 then Float.min g 0.0 else g
+  let st1 : SweepSt := { st with pgMax := Float.max st.pgMax pg, pgMin := Float.min st.pgMin pg }
+  if Float.lt 1e-12 (Float.abs pg) then
+    let an := Float.max (ai - g / qd.getD i 1.0) 0.0
+    let dv := (an - ai) * yv
+    { st1 with alpha := st1.alpha.set! i an, w := (Array.range q).map (fun j => st1.w.getD j 0.0 + dv * svcXi x bias i j) }
+  else st1
+
+/-- One sweep of dual coordinate descent over the samples in index order: the new weights and dual
+variables, and the spread `max - min` of the projected gradients. -/
+def svcSweep {n d : Nat} (x : Tensor [n, d]) (ys : Array Float) (dii bias : Float) (qd : Array Float)
+    (w0 alpha0 : Array Float) : Array Float × Array Float × Float :=
+  let st := (List.range n).foldl (svcStep x ys dii bias qd) { w := w0, alpha := alpha0, pgMax := -Float.inf, pgMin := Float.inf }
+  (st.w, st.alpha, st.pgMax - st.pgMin)
+
+/-- Dual coordinate descent for one binary problem, labels `±1`, until the projected gradients' spread is
+below `tol`: the weights (bias last, `d + 1`) and the number of sweeps. -/
+def svcBinary {n d : Nat} (x : Tensor [n, d]) (ys : Array Float) (c : Float) (bias : Float) (maxIter : Nat) (tol : Float) :
+    Array Float × Nat := Id.run do
+  let q := d + 1
+  let dii := 1.0 / (2.0 * c)
+  let qd := (Array.range n).map (fun i =>
+    (List.range d).foldl (fun s j => s + x.flat (i * d + j) * x.flat (i * d + j)) (dii + bias * bias))
+  let mut w : Array Float := Array.mkArray q 0.0
+  let mut alpha : Array Float := Array.mkArray n 0.0
+  let mut it := 0
+  for k in List.range maxIter do
+    it := k + 1
+    let (w', a', spread) := svcSweep x ys dii bias qd w alpha
+    w := w'
+    alpha := a'
+    if Float.lt spread tol then break
+  return (w, it)
+
+/-- A fitted `LinearSVC` over `classes` (ascending): one weight row for two classes (the score of
+`classes[1]`), else one per class. -/
+structure LinearSVC (d : Nat) where
+  classes : Array Nat
+  coef : Array (Tensor [d])
+  intercept : Array Float
+  nIter : Nat
+
+namespace LinearSVC
+
+structure Params where
+  c : Float := 1.0
+  maxIter : Nat := 1000
+  tol : Float := 1e-4
+  fitIntercept : Bool := true
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Array Nat) : LinearSVC d :=
+  let classes := uniqueLabels y
+  let targets := if classes.size ≤ 2 then (classes.extract 1 2) else classes
+  let bias := if p.fitIntercept then 1.0 else 0.0
+  let fits := targets.map (fun c =>
+    svcBinary x (y.map (fun v => if v == c then 1.0 else -1.0)) p.c bias p.maxIter p.tol)
+  { classes := classes, coef := fits.map (fun r => Tensor.ofFn [d] (fun j => r.1.getD j 0.0)),
+    intercept := fits.map (fun r => bias * r.1.getD d 0.0), nIter := fits.foldl (fun m r => Nat.max m r.2) 0 }
+
+/-- `x · coefₖ + interceptₖ` (`decision_function`). -/
+def decisionFunction {n d : Nat} (m : LinearSVC d) (x : Tensor [n, d]) : Tensor [n, m.coef.size] :=
+  let r := m.coef.size
+  Tensor.ofFn [n, m.coef.size] (fun t =>
+    let i := t / r
+    let w := m.coef.getD (t % r) (Tensor.zeros [d])
+    (List.range d).foldl (fun s j => s + x.flat (i * d + j) * w.flat j) (m.intercept.getD (t % r) 0.0))
+
+def predict {n d : Nat} (m : LinearSVC d) (x : Tensor [n, d]) : Array Nat :=
+  let z := m.decisionFunction x
+  let r := m.coef.size
+  (Array.range n).map (fun i =>
+    if r == 1 then m.classes.getD (if Float.lt 0.0 (z.flat i) then 1 else 0) 0
+    else m.classes.getD (argmaxF ((Array.range r).map (fun a => z.flat (i * r + a)))) 0)
+
+def score {n d : Nat} (m : LinearSVC d) (x : Tensor [n, d]) (y : Array Nat) : Float :=
+  accuracyScore y (m.predict x)
+
+def classifier {d : Nat} (p : Params) : Classifier d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end LinearSVC
+
+end Leeai.Ml

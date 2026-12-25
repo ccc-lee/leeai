@@ -1,0 +1,170 @@
+/-! Decision trees (scikit-learn's `sklearn.tree.DecisionTreeClassifier`): CART with Gini impurity. At each
+node every candidate feature is sorted and every threshold halfway between consecutive distinct values is
+tried; the split with the smallest weighted child impurity wins (the first feature in index order on
+ties, where scikit-learn takes the first in a random feature order). Leaves keep their class counts. -/
+import Leeai.Ml.Metrics
+
+namespace Leeai.Ml
+
+/-- A tree: leaves hold the number of training samples of each class (by class index); a split sends
+`x[feature] ≤ threshold` left. -/
+inductive TreeNode where
+  | leaf (counts : Array Nat)
+  | split (feature : Nat) (threshold : Float) (left right : TreeNode)
+
+namespace TreeNode
+
+/-- The class counts of the leaf that `x`'s row `i` falls into. -/
+def leafCounts {n d : Nat} (x : Tensor [n, d]) (i : Nat) : TreeNode → Array Nat
+  | .leaf c => c
+  | .split f t l r => if Float.le (x.flat (i * d + f)) t then leafCounts x i l else leafCounts x i r
+
+def depth : TreeNode → Nat
+  | .leaf _ => 0
+  | .split _ _ l r => 1 + Nat.max (depth l) (depth r)
+
+def nLeaves : TreeNode → Nat
+  | .leaf _ => 1
+  | .split _ _ l r => nLeaves l + nLeaves r
+
+end TreeNode
+
+/-- Growing limits shared by trees and forests; `maxFeatures` features are tried per split. -/
+structure TreeCfg where
+  maxDepth : Nat
+  minSamplesSplit : Nat
+  minSamplesLeaf : Nat
+  maxFeatures : Nat
+
+/-- The class counts (`k` classes) of the samples `idx`, `yi` holding class indices. -/
+def countsOf (yi : Array Nat) (k : Nat) (idx : Array Nat) : Array Nat :=
+  idx.foldl (fun c i => let y := yi.getD i 0; c.set! y (c.getD y 0 + 1)) (Array.mkArray k 0)
+
+def giniOf (c : Array Nat) : Float :=
+  let m := (c.foldl (· + ·) 0).toFloat
+  if m == 0.0 then 0.0 else 1.0 - c.foldl (fun s v => s + v.toFloat * v.toFloat) 0.0 / (m * m)
+
+/-- The best threshold on feature `f` for the samples `idx`: the largest `Σ cₗ² / nₗ + Σ cᵣ² / nᵣ`
+(equivalently the smallest weighted Gini impurity) with at least `minLeaf` samples on each side, and that
+value. -/
+def bestOnFeature {n d : Nat} (x : Tensor [n, d]) (yi : Array Nat) (k minLeaf : Nat) (idx : Array Nat) (f : Nat) :
+    Option (Float × Float) := Id.run do
+  let v := fun (i : Nat) => x.flat (i * d + f)
+  let ord := idx.qsort (fun a b => Float.lt (v a) (v b) || (v a == v b && a < b))
+  let m := ord.size
+  let mut cl : Array Nat := Array.mkArray k 0
+  let mut cr : Array Nat := countsOf yi k idx
+  let mut sl := 0.0
+  let mut sr := cr.foldl (fun s c => s + c.toFloat * c.toFloat) 0.0
+  let mut best : Option (Float × Float) := none
+  for pos in List.range (m - 1) do
+    let i := ord.getD pos 0
+    let c := yi.getD i 0
+    sl := sl + 2.0 * (cl.getD c 0).toFloat + 1.0
+    sr := sr - 2.0 * (cr.getD c 0).toFloat + 1.0
+    cl := cl.set! c (cl.getD c 0 + 1)
+    cr := cr.set! c (cr.getD c 0 - 1)
+    let a := v i
+    let b := v (ord.getD (pos + 1) 0)
+    let nl := pos + 1
+    if Float.lt (a + 1e-7) b && minLeaf ≤ nl && minLeaf ≤ m - nl then
+      let crit := sl / nl.toFloat + sr / (m - nl).toFloat
+      let t0 := (a + b) / 2.0
+      let t := if t0 == b then a else t0
+      match best with
+      | some (bc, _) => if Float.lt bc crit then best := some (crit, t)
+      | none => best := some (crit, t)
+  return best
+
+/-- The best split `(feature, threshold)` over the features `feats`, in their order (strictly better
+replaces). -/
+def bestSplit {n d : Nat} (x : Tensor [n, d]) (yi : Array Nat) (k minLeaf : Nat) (idx feats : Array Nat) :
+    Option (Nat × Float) :=
+  let r := feats.foldl (fun (acc : Option (Float × Nat × Float)) f =>
+    match bestOnFeature x yi k minLeaf idx f, acc with
+    | some (c, t), some (bc, _, _) => if Float.lt bc c then some (c, f, t) else acc
+    | some (c, t), none => some (c, f, t)
+    | none, _ => acc) none
+  r.map (fun p => p.2)
+
+/-- Whether feature `f` takes one value on `idx`. -/
+def constantOn {n d : Nat} (x : Tensor [n, d]) (idx : Array Nat) (f : Nat) : Bool :=
+  let v0 := x.flat (idx.getD 0 0 * d + f)
+  idx.all (fun i => x.flat (i * d + f) == v0)
+
+/-- The features to try at a node: all of them, or the first `maxFeatures` non-constant ones of a random
+permutation. -/
+def featuresAt {n d : Nat} (x : Tensor [n, d]) (cfg : TreeCfg) (idx : Array Nat) (g : Rng) : Array Nat × Rng :=
+  if d ≤ cfg.maxFeatures then (Array.range d, g) else
+  let (perm, g) := Rng.perm d g
+  let fs := perm.foldl (fun (acc : Array Nat) f =>
+    if acc.size < cfg.maxFeatures && !constantOn x idx f then acc.push f else acc) Array.empty
+  (if fs.size == 0 then perm.extract 0 cfg.maxFeatures else fs, g)
+
+/-- Grow a tree on the samples `idx` (duplicates count as weights); `fuel` bounds the depth. -/
+def grow {n d : Nat} (x : Tensor [n, d]) (yi : Array Nat) (k : Nat) (cfg : TreeCfg) :
+    Nat → Nat → Array Nat → Rng → TreeNode × Rng
+  | 0, _, idx, g => (.leaf (countsOf yi k idx), g)
+  | fuel + 1, depth, idx, g =>
+    let counts := countsOf yi k idx
+    let m := idx.size
+    if cfg.maxDepth ≤ depth || m < cfg.minSamplesSplit || m < 2 * cfg.minSamplesLeaf || Float.le (giniOf counts) 1e-15 then
+      (.leaf counts, g)
+    else
+      let (feats, g) := featuresAt x cfg idx g
+      match bestSplit x yi k cfg.minSamplesLeaf idx feats with
+      | none => (.leaf counts, g)
+      | some (f, t) =>
+        let left := idx.filter (fun i => Float.le (x.flat (i * d + f)) t)
+        let right := idx.filter (fun i => !Float.le (x.flat (i * d + f)) t)
+        let (l, g) := grow x yi k cfg fuel (depth + 1) left g
+        let (r, g) := grow x yi k cfg fuel (depth + 1) right g
+        (.split f t l r, g)
+
+/-- A fitted `DecisionTreeClassifier` over `classes` (ascending). -/
+structure DecisionTreeClassifier (d : Nat) where
+  classes : Array Nat
+  root : TreeNode
+
+namespace DecisionTreeClassifier
+
+structure Params where
+  maxDepth : Option Nat := none
+  minSamplesSplit : Nat := 2
+  minSamplesLeaf : Nat := 1
+  /-- Features tried per split (all when `none`), drawn with `seed`. -/
+  maxFeatures : Option Nat := none
+  seed : Nat := 0
+
+def cfgOf (p : Params) (n d : Nat) : TreeCfg :=
+  { maxDepth := p.maxDepth.getD n, minSamplesSplit := p.minSamplesSplit, minSamplesLeaf := Nat.max 1 p.minSamplesLeaf,
+    maxFeatures := p.maxFeatures.getD d }
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Array Nat) : DecisionTreeClassifier d :=
+  let classes := uniqueLabels y
+  let yi := y.map (classIndex classes)
+  let (root, _) := grow x yi classes.size (cfgOf p n d) (n + 1) 0 (Array.range n) (Rng.seed p.seed)
+  { classes := classes, root := root }
+
+/-- The class fractions of each row's leaf (`predict_proba`). -/
+def predictProba {n d : Nat} (m : DecisionTreeClassifier d) (x : Tensor [n, d]) : Tensor [n, m.classes.size] :=
+  Tensor.ofArray [n, m.classes.size] ((Array.range n).foldl (fun acc i =>
+    let c := m.root.leafCounts x i
+    let tot := (c.foldl (· + ·) 0).toFloat
+    acc ++ c.map (fun v => v.toFloat / (if tot == 0.0 then 1.0 else tot))) Array.empty)
+
+def predict {n d : Nat} (m : DecisionTreeClassifier d) (x : Tensor [n, d]) : Array Nat :=
+  (Array.range n).map (fun i => m.classes.getD (argmaxN (m.root.leafCounts x i)) 0)
+
+def score {n d : Nat} (m : DecisionTreeClassifier d) (x : Tensor [n, d]) (y : Array Nat) : Float :=
+  accuracyScore y (m.predict x)
+
+def depth {d : Nat} (m : DecisionTreeClassifier d) : Nat := m.root.depth
+
+def nLeaves {d : Nat} (m : DecisionTreeClassifier d) : Nat := m.root.nLeaves
+
+def classifier {d : Nat} (p : Params) : Classifier d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end DecisionTreeClassifier
+
+end Leeai.Ml

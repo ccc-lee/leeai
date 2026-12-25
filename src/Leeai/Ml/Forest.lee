@@ -1,0 +1,69 @@
+/-! Random forests (scikit-learn's `sklearn.ensemble.RandomForestClassifier`): each tree grows on a
+bootstrap sample (drawn with `Leeai.Rng`) and tries `maxFeatures` random features per split (√d by
+default); the forest averages the trees' class probabilities. -/
+import Leeai.Ml.Tree
+
+namespace Leeai.Ml
+
+/-- A fitted `RandomForestClassifier` over `classes` (ascending). -/
+structure RandomForestClassifier (d : Nat) where
+  classes : Array Nat
+  trees : Array TreeNode
+
+namespace RandomForestClassifier
+
+structure Params where
+  nEstimators : Nat := 100
+  maxDepth : Option Nat := none
+  minSamplesSplit : Nat := 2
+  minSamplesLeaf : Nat := 1
+  /-- Features tried per split; `none` is `⌊√d⌋` (scikit-learn's `"sqrt"`). -/
+  maxFeatures : Option Nat := none
+  bootstrap : Bool := true
+  seed : Nat := 0
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Array Nat) : RandomForestClassifier d := Id.run do
+  let classes := uniqueLabels y
+  let yi := y.map (classIndex classes)
+  let mf := p.maxFeatures.getD (Nat.max 1 (Float.sqrt d.toFloat).floor.toNat)
+  let cfg : TreeCfg := { maxDepth := p.maxDepth.getD n, minSamplesSplit := p.minSamplesSplit,
+    minSamplesLeaf := Nat.max 1 p.minSamplesLeaf, maxFeatures := mf }
+  let mut g := Rng.seed p.seed
+  let mut trees : Array TreeNode := Array.empty
+  for _ in List.range p.nEstimators do
+    let mut idx : Array Nat := Array.range n
+    if p.bootstrap then
+      let (a, g') := (List.range n).foldl (fun (acc : Array Nat × Rng) _ =>
+        let (j, g2) := acc.2.below n
+        (acc.1.push j, g2)) (Array.empty, g)
+      idx := a
+      g := g'
+    let (t, g') := grow x yi classes.size cfg (n + 1) 0 idx g
+    trees := trees.push t
+    g := g'
+  return { classes := classes, trees := trees }
+
+/-- The mean of the trees' leaf class fractions for row `i`. -/
+def probaRow {n d : Nat} (m : RandomForestClassifier d) (x : Tensor [n, d]) (i : Nat) : Array Float :=
+  let k := m.classes.size
+  let tot := m.trees.foldl (fun (acc : Array Float) t =>
+    let c := t.leafCounts x i
+    let s := (c.foldl (· + ·) 0).toFloat
+    (Array.range k).map (fun j => acc.getD j 0.0 + (c.getD j 0).toFloat / (if s == 0.0 then 1.0 else s)))
+    (Array.mkArray k 0.0)
+  tot.map (fun v => v / (Nat.max 1 m.trees.size).toFloat)
+
+def predictProba {n d : Nat} (m : RandomForestClassifier d) (x : Tensor [n, d]) : Tensor [n, m.classes.size] :=
+  Tensor.ofArray [n, m.classes.size] ((Array.range n).foldl (fun acc i => acc ++ m.probaRow x i) Array.empty)
+
+def predict {n d : Nat} (m : RandomForestClassifier d) (x : Tensor [n, d]) : Array Nat :=
+  (Array.range n).map (fun i => m.classes.getD (argmaxF (m.probaRow x i)) 0)
+
+def score {n d : Nat} (m : RandomForestClassifier d) (x : Tensor [n, d]) (y : Array Nat) : Float :=
+  accuracyScore y (m.predict x)
+
+def classifier {d : Nat} (p : Params) : Classifier d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end RandomForestClassifier
+
+end Leeai.Ml

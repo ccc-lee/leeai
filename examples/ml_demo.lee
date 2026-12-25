@@ -1,0 +1,78 @@
+-- leeai.ml with leeai.plot: iris in its first two principal components, the least-squares line of petal
+-- width on petal length, k-means clusters with their centers, and a kNN decision boundary in PCA space,
+-- on a 2 × 2 page (build/ml_demo.svg, interactive build/ml_demo.html).
+-- expect: pca explained variance ratio [0.9246, 0.0531]
+-- expect: petal width = -0.3631 + 0.4158 petal length (r2 0.9271)
+-- expect: kmeans inertia 78.8514 sizes #[38, 50, 62]
+-- expect: knn on pca scores 0.9600, boundary grid 1600 points
+-- expect: wrote build/ml_demo.svg build/ml_demo.html
+import Leeai
+open Leeai
+open Leeai.Ml
+open Leeai.Plot
+
+def palette : Array String := #["#2297E6", "#DF536B", "#61D04F"]
+
+def col (t : Tensor [150, 2]) (j : Nat) : Array Float := (Array.range 150).map (fun i => t.flat (i * 2 + j))
+
+def lim (a : Array Float) : Float × Float :=
+  let lo := a.foldl Float.min Float.inf
+  let hi := a.foldl Float.max (-Float.inf)
+  (lo - 0.1 * (hi - lo), hi + 0.1 * (hi - lo))
+
+/-- A scatter of `(xs, ys)` coloured by `labels` (one `points` call per class). -/
+def byClass (p : Plot) (xs ys : Array Float) (labels : Array Nat) (k : Nat) (pch : Nat) (cex : Float) : Plot :=
+  (List.range k).foldl (fun p c =>
+    let idx := (Array.range xs.size).filter (fun i => labels.getD i 0 == c)
+    points p (idx.map (fun i => xs.getD i 0.0)) (idx.map (fun i => ys.getD i 0.0))
+      { type := "p", col := palette.getD c "black", pch := pch, cex := cex }) p
+
+def main : IO Unit := do
+  let (x, y) := loadIris
+  -- 1. PCA
+  let pca := PCA.fit 2 x
+  let z := pca.transform x
+  let (z1, z2) := (col z 0, col z 1)
+  IO.println s!"pca explained variance ratio {showFloats pca.explainedVarianceRatio.data 4}"
+  let p1 := plot #[] #[] { main := "iris, first two principal components", xlab := "PC1", ylab := "PC2",
+    xlim := some (lim z1), ylim := some (lim z2) }
+  let p1 := byClass p1 z1 z2 y 3 16 0.8
+  let p1 := legend p1 "topright" { legend := irisTargetNames, col := palette, pch := #[16, 16, 16], lty := #[0, 0, 0] }
+  -- 2. regression line
+  let pl := (Array.range 150).map (fun i => x.flat (i * 4 + 2))
+  let pw := (Array.range 150).map (fun i => x.flat (i * 4 + 3))
+  let xl : Tensor [150, 1] := Tensor.ofArray [150, 1] pl
+  let yl : Tensor [150] := Tensor.ofArray [150] pw
+  let lr := LinearRegression.fit {} xl yl
+  let b := lr.coef.flat 0
+  IO.println s!"petal width = {fmt lr.intercept 4} + {fmt b 4} petal length (r2 {fmt (lr.score xl yl) 4})"
+  let p2 := plot pl pw { main := "LinearRegression", xlab := "petal length", ylab := "petal width", pch := 1, col := "#555555" }
+  let p2 := abline p2 { coef := some (lr.intercept, b), col := "#DF536B", lwd := 2.0 }
+  -- 3. k-means in PCA space
+  let km := KMeans.fit { nClusters := 3, nInit := 3 } x
+  IO.println s!"kmeans inertia {fmt km.inertia 4} sizes {km.sizes}"
+  let centers : Tensor [3, 4] := Tensor.ofArray [3, 4] km.centers
+  let cz := pca.transform (Tensor.ofArray [150, 4] (centers.data ++ Array.mkArray (147 * 4) 0.0))
+  let p3 := plot #[] #[] { main := "KMeans (k = 3)", xlab := "PC1", ylab := "PC2", xlim := some (lim z1), ylim := some (lim z2) }
+  let p3 := byClass p3 z1 z2 km.labels 3 1 0.8
+  let p3 := points p3 ((Array.range 3).map (fun c => cz.flat (c * 2))) ((Array.range 3).map (fun c => cz.flat (c * 2 + 1)))
+    { type := "p", col := "black", pch := 8, cex := 2.0 }
+  -- 4. kNN decision regions on a 40 × 40 grid of PCA space
+  let knn := KNeighborsClassifier.fit { nNeighbors := 15 } z y
+  IO.println s!"knn on pca scores {fmt (knn.score z y) 4}, boundary grid 1600 points"
+  let (ax, bx) := lim z1
+  let (ay, by_) := lim z2
+  let gx := (Array.range 1600).map (fun t => ax + (bx - ax) * (t % 40).toFloat / 39.0)
+  let gy := (Array.range 1600).map (fun t => ay + (by_ - ay) * (t / 40).toFloat / 39.0)
+  let grid : Tensor [1600, 2] := Tensor.ofFn [1600, 2] (fun t => if t % 2 == 0 then gx.getD (t / 2) 0.0 else gy.getD (t / 2) 0.0)
+  let gl := knn.predict grid
+  let p4 := plot #[] #[] { main := "kNN (k = 15) decision regions", xlab := "PC1", ylab := "PC2",
+    xlim := some (ax, bx), ylim := some (ay, by_) }
+  let p4 := byClass p4 gx gy gl 3 46 0.35
+  let p4 := byClass p4 z1 z2 y 3 16 0.8
+  let panels := #[p1, p2, p3, p4]
+  let par : ParOpts := { mfrow := (2, 2), title := "Leeai.Ml with Leeai.Plot" }
+  let _ ← IO.FS.createDirAll "build"
+  saveSvg "build/ml_demo.svg" panels par
+  IO.writeFile "build/ml_demo.html" (htmlPage panels par)
+  IO.println "wrote build/ml_demo.svg build/ml_demo.html"

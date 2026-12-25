@@ -4,7 +4,7 @@
 
 用 [Lee](https://github.com/ccc-lee/lee) 寫的 AI：形狀寫在型別裡的浮點張量、帶自動微分的張量運算 IR、能把整個訓練過程
 編譯成一支程式的 MLIR 後端（CPU、f32，以及經 Metal Performance Shaders 用 Apple GPU），還有仿照 PyTorch、NumPy、R、
-scikit-learn 與 gym 的套件。
+scikit-learn、gym、scipy、networkx 與 sympy 的套件。
 
 - 路線圖：[doc/roadmap.md](doc/roadmap.md)
 - leeai 需要 Lee 提供的功能：[doc/lee-requests.md](doc/lee-requests.md)
@@ -29,7 +29,11 @@ def b : Tensor [3, 2] := a.transpose
 | nn | `Nn/` | 參數、`Linear`、`Conv2d`、LeNet、LayerNorm、BatchNorm、GroupNorm、ResNet、嵌入、多頭注意力、Transformer、SGD／Adam／AdamW 與學習率排程、編譯成 MLIR 的訓練、safetensors 與 PyTorch `.pt`、Llama 推論（SmolLM2）與 BPE 分詞器、DDPM |
 | rstat | `RStat/` | 照 R 的 API：敘述統計、`summary`、17 種分佈（d/p/q/r）、印得和 R 一樣的 `t.test` 等檢定、`aov`、`p.adjust`、`lm`、`prcomp` |
 | world | `World/` | 像 gym 的環境（CartPole-v1、FrozenLake-v1）、`make`、Q-learning、REINFORCE、PPO、gymnasium 橋接 |
-| plot、ml | `Plot/`、`Ml/` | 仿 R 的 SVG 繪圖；scikit-learn 風格的模型（進行中） |
+| plot | `Plot/` | R 的 base graphics（`plot`、`hist`、`barplot`、`boxplot`、`lines`、`abline`、`legend` 等）輸出 SVG，用 R 的 `pretty` 刻度，可多圖一頁，可輸出離線互動 HTML，並有本機檢視器 |
+| ml | `Ml/` | scikit-learn 的 API：指標、標準化、資料集、線性／ridge／lasso／邏輯迴歸、kNN、單純貝氏、決策樹、隨機森林、LinearSVC、k-means、PCA、交叉驗證、grid search |
+| opt | `Opt/` | 用自動微分梯度的梯度下降與 Adam、爬山法、模擬退火、遺傳演算法、單形法線性規劃、分支定界整數規劃（對照 scipy） |
+| graph | `Graph/` | 像 networkx 的圖：走訪、Dijkstra、Bellman-Ford、Floyd–Warshall、A*、最小生成樹、連通分量、最大流、PageRank、中心性；並證明帶證書的 BFS 路徑是最短路徑 |
+| sym | `Sym/` | 像 sympy 的符號運算：標準形、`expand`、`diff`、`integrate`、`solve`、`linsolve`、`series`、`limit`、LaTeX |
 | exact | `Exact/` | 原本 Lee 的 `Std.Tensor`／`TensorAD`／`Nn`：任意純量的張量、整數自動微分、定點數網路層 |
 
 ## 範例
@@ -50,6 +54,8 @@ def b : Tensor [3, 2] := a.transpose
 | `smollm2.lee` | 從 Hugging Face 檔案（BF16 safetensors、`tokenizer.json`）載入 SmolLM2-135M | prompt 的 token 與貪婪解碼的 token 都和 transformers 相同；11 分鐘（`--all`） |
 | `ddpm.lee` | 14×14 MNIST 上的擴散模型，經 MLIR 訓練，逐步取樣 | 樣本在 `build/ddpm.svg` |
 | `rstat_demo.lee` | R 風格的統計 | 輸出和 R 印的一樣 |
+| `plot_demo.lee` | 一頁六張 R 風格的圖，輸出 SVG 與互動 HTML | `build/plot_demo.svg`、`.html` |
+| `ml_demo.lee` | iris：PCA、迴歸線、k-means、kNN 決策區域，用 plot 畫 | 數字與 scikit-learn 相同 |
 | `frozenlake.lee` | 打滑 FrozenLake 上的 Q-learning | 貪婪策略成功率 0.736（最佳約 0.74） |
 | `cartpole.lee` | CartPole-v1 上的 REINFORCE 與 PPO，網路用 nn | PPO 解決（貪婪平均 ≥ 475），70 秒 |
 | `gym_bridge.lee` | 經子行程把 leeai 的 CartPole 與 gymnasium 比對 | 軌跡相差 5e-8 以內 |

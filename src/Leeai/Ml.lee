@@ -8,3 +8,8 @@ import Leeai.Ml.Datasets
 import Leeai.Ml.LinearModel
 import Leeai.Ml.Neighbors
 import Leeai.Ml.NaiveBayes
+import Leeai.Ml.Tree
+import Leeai.Ml.Forest
+import Leeai.Ml.Svm
+import Leeai.Ml.Cluster
+import Leeai.Ml.ModelSelection

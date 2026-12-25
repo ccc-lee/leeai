@@ -1,0 +1,56 @@
+/-! Model selection (scikit-learn's `sklearn.model_selection`): `kFold` and `stratifiedKFold` splits
+(without shuffling, as scikit-learn's defaults: contiguous folds, the first `n % k` one larger;
+stratified folds deal each class's samples in order across the folds as scikit-learn does),
+`crossValScore` for a `Classifier`/`Regressor`, and `gridSearch` over a list of parameter values. -/
+import Leeai.Ml.Metrics
+
+namespace Leeai.Ml
+
+/-- `KFold(k).split`: `(train, test)` index arrays. -/
+def kFold (n k : Nat) : List (Array Nat × Array Nat) :=
+  let sizeOf := fun (f : Nat) => n / k + (if f < n % k then 1 else 0)
+  let starts := (List.range k).foldl (fun (acc : List Nat × Nat) f => (acc.1 ++ [acc.2], acc.2 + sizeOf f)) ([], 0)
+  (List.range k).map (fun f =>
+    let a := starts.1.getD f 0
+    let test := (Array.range (sizeOf f)).map (· + a)
+    ((Array.range n).filter (fun i => i < a || i ≥ a + sizeOf f), test))
+
+/-- The fold of each sample in `StratifiedKFold(k)` (scikit-learn ≥ 0.22): samples sorted by class
+(stably), then dealt round-robin to the folds; each class's samples keep their order. -/
+def stratifiedFolds (y : Array Nat) (k : Nat) : Array Nat :=
+  let classes := uniqueLabels y
+  -- scikit-learn: y_order = sort(y_encoded); allocation = [bincount(y_order[i::k]) for i in range(k)]
+  let sorted := (classes.toList.flatMap (fun c => List.replicate (y.filter (· == c)).size c)).toArray
+  let alloc := (Array.range k).map (fun f => (Array.range classes.size).map (fun ci =>
+    ((List.range sorted.size).filter (fun i => i % k == f && sorted.getD i 0 == classes.getD ci 0)).length))
+  -- each class's samples, in order, go to folds 0,0,…,1,1,… by the allocation counts
+  (classes.toList.zip (List.range classes.size)).foldl (fun (folds : Array Nat) (c, ci) =>
+    let idx := (Array.range y.size).filter (fun i => y.getD i 0 == c)
+    let foldOfRank := (List.range k).foldl (fun (acc : Array Nat) f => acc ++ Array.mkArray ((alloc.getD f #[]).getD ci 0) f) #[]
+    (List.range idx.size).foldl (fun fs r => fs.set! (idx.getD r 0) (foldOfRank.getD r 0)) folds) (Array.mkArray y.size 0)
+
+def stratifiedKFold (y : Array Nat) (k : Nat) : List (Array Nat × Array Nat) :=
+  let folds := stratifiedFolds y k
+  (List.range k).map (fun f =>
+    ((Array.range y.size).filter (fun i => folds.getD i 0 != f), (Array.range y.size).filter (fun i => folds.getD i 0 == f)))
+
+/-- Accuracy on each test fold (`cross_val_score` with a classifier: stratified folds). -/
+def crossValScore {n d : Nat} (est : Classifier d) (x : Tensor [n, d]) (y : Array Nat) (k : Nat) : Array Float :=
+  ((stratifiedKFold y k).map (fun (tr, te) =>
+    let model := est.fit tr.size (takeRows x tr) (takeLabels y tr)
+    accuracyScore (takeLabels y te) (model te.size (takeRows x te)))).toArray
+
+/-- R² on each test fold (`cross_val_score` with a regressor: plain k-fold). -/
+def crossValScoreReg {n d : Nat} (est : Regressor d) (x : Tensor [n, d]) (y : Tensor [n]) (k : Nat) : Array Float :=
+  ((kFold n k).map (fun (tr, te) =>
+    let model := est.fit tr.size (takeRows x tr) (takeVec y tr)
+    r2Score (takeVec y te) (model te.size (takeRows x te)))).toArray
+
+/-- `GridSearchCV` over candidate parameters: the mean cross-validated accuracy of each, and the index of
+the best (the first on ties, as scikit-learn's rank). -/
+def gridSearch {n d : Nat} {P : Type} (mk : P → Classifier d) (grid : List P) (x : Tensor [n, d]) (y : Array Nat) (k : Nat) :
+    Array Float × Nat :=
+  let means := (grid.map (fun p => meanA (crossValScore (mk p) x y k))).toArray
+  (means, (List.range means.size).foldl (fun b i => if Float.lt (means.getD b 0.0) (means.getD i 0.0) then i else b) 0)
+
+end Leeai.Ml

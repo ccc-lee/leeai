@@ -4,7 +4,7 @@
 
 AI written in [Lee](https://github.com/ccc-lee/lee): float tensors whose shapes are in their types, a tensor op
 IR with automatic differentiation, an MLIR backend that compiles whole training runs (CPU, f32, and the Apple GPU
-through Metal Performance Shaders), and packages in the spirit of PyTorch, NumPy, R, scikit-learn and gym.
+through Metal Performance Shaders), and packages in the spirit of PyTorch, NumPy, R, scikit-learn, gym, scipy, networkx and sympy.
 
 - Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md)
 - What leeai needs from Lee: [doc/lee-requests.md](doc/lee-requests.md)
@@ -30,7 +30,11 @@ def b : Tensor [3, 2] := a.transpose
 | nn | `Nn/` | parameters, `Linear`, `Conv2d`, LeNet, LayerNorm, BatchNorm, GroupNorm, ResNet, embeddings, multi-head attention, Transformer, SGD/Adam/AdamW and schedules, training compiled to MLIR, safetensors and PyTorch `.pt`, Llama inference (SmolLM2) with a BPE tokenizer, DDPM |
 | rstat | `RStat/` | R's API: descriptive statistics, `summary`, 17 distributions (d/p/q/r), `t.test` and other tests printed like R, `aov`, `p.adjust`, `lm`, `prcomp` |
 | world | `World/` | gym-like environments (CartPole-v1, FrozenLake-v1), `make`, Q-learning, REINFORCE, PPO, a gymnasium bridge |
-| plot, ml | `Plot/`, `Ml/` | SVG plots after R; scikit-learn-style models (in progress) |
+| plot | `Plot/` | R's base graphics (`plot`, `hist`, `barplot`, `boxplot`, `lines`, `abline`, `legend`, …) to SVG with R's `pretty` ticks, multi-panel pages, an offline interactive HTML page, a local viewer |
+| ml | `Ml/` | scikit-learn's API: metrics, scalers, datasets, linear/ridge/lasso/logistic regression, kNN, naive Bayes, decision trees, random forests, LinearSVC, k-means, PCA, cross-validation, grid search |
+| opt | `Opt/` | gradient descent and Adam with autograd gradients, hill climbing, simulated annealing, a genetic algorithm, simplex LP, branch-and-bound MILP (as scipy) |
+| graph | `Graph/` | networkx-style graphs: traversals, Dijkstra, Bellman-Ford, Floyd–Warshall, A*, MST, components, max flow, PageRank, centralities; a proof that certified BFS paths are shortest |
+| sym | `Sym/` | sympy-style symbolic expressions: canonical form, `expand`, `diff`, `integrate`, `solve`, `linsolve`, `series`, `limit`, LaTeX |
 | exact | `Exact/` | Lee's former `Std.Tensor`/`TensorAD`/`Nn`: tensors over any scalar, integer AD, fixed-point layers |
 
 ## Examples
@@ -52,6 +56,8 @@ and checks them all). MNIST needs `scripts/get-mnist.sh`, CIFAR-10 `scripts/get-
 | `smollm2.lee` | SmolLM2-135M from its Hugging Face files (BF16 safetensors, `tokenizer.json`) | same prompt tokens and greedy tokens as transformers; 11 min (`--all`) |
 | `ddpm.lee` | denoising diffusion on 14×14 MNIST, trained through MLIR, ancestral sampling | samples in `build/ddpm.svg` |
 | `rstat_demo.lee` | R-style statistics | output as R prints it |
+| `plot_demo.lee` | six R-style plots on one page, SVG and interactive HTML | `build/plot_demo.svg`, `.html` |
+| `ml_demo.lee` | iris: PCA, a regression line, k-means, kNN decision regions, drawn with plot | same numbers as scikit-learn |
 | `frozenlake.lee` | Q-learning on the slippery FrozenLake | greedy success 0.736 (optimum ≈ 0.74) |
 | `cartpole.lee` | REINFORCE and PPO on CartPole-v1 with nn networks | PPO solves it (greedy mean ≥ 475), 70 s |
 | `gym_bridge.lee` | leeai's CartPole against gymnasium's through a subprocess | trajectories equal to 5e-8 |
