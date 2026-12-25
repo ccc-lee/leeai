@@ -1,5 +1,7 @@
-/-! Metrics (scikit-learn's `sklearn.metrics`). -/
-import Leeai.Tensor
+/-! Metrics (scikit-learn's `sklearn.metrics`): classification scores on `Array Nat` labels, regression
+scores on `Tensor [n]` targets. Labels of a confusion matrix or report are the distinct labels of `yTrue`
+and `yPred`, ascending, as in scikit-learn; a ratio with a zero denominator is 0 (`zero_division=0`). -/
+import Leeai.Ml.Base
 
 namespace Leeai.Ml
 
@@ -7,5 +9,129 @@ namespace Leeai.Ml
 def accuracyScore (yTrue yPred : Array Nat) : Float :=
   let hits := (yTrue.zip yPred).foldl (fun n (p : Nat × Nat) => if p.1 == p.2 then n + 1 else n) 0
   hits.toFloat / (Nat.max 1 yTrue.size).toFloat
+
+/-- `mean_squared_error`. -/
+def meanSquaredError {n : Nat} (yTrue yPred : Tensor [n]) : Float :=
+  (Tensor.zipWith (fun a b => (a - b) * (a - b)) yTrue yPred).sum / (Nat.max 1 n).toFloat
+
+/-- `mean_absolute_error`. -/
+def meanAbsoluteError {n : Nat} (yTrue yPred : Tensor [n]) : Float :=
+  (Tensor.zipWith (fun a b => Float.abs (a - b)) yTrue yPred).sum / (Nat.max 1 n).toFloat
+
+/-- The coefficient of determination `1 - SS_res / SS_tot` (`r2_score`; 1 for a perfect fit of a constant
+target, 0 for an imperfect one). -/
+def r2Score {n : Nat} (yTrue yPred : Tensor [n]) : Float :=
+  let m := yTrue.mean
+  let ssRes := (Tensor.zipWith (fun a b => (a - b) * (a - b)) yTrue yPred).sum
+  let ssTot := (yTrue.map (fun a => (a - m) * (a - m))).sum
+  if ssTot == 0.0 then (if ssRes == 0.0 then 1.0 else 0.0) else 1.0 - ssRes / ssTot
+
+/-- The labels of a classification problem: the distinct values of both arrays, ascending. -/
+def labelsOf (yTrue yPred : Array Nat) : Array Nat := uniqueLabels (yTrue ++ yPred)
+
+/-- Row `i`, column `j`: the number of samples of label `labels[i]` predicted as `labels[j]`, over the
+given labels (`confusion_matrix(y_true, y_pred, labels=labels)`). -/
+def confusionMatrixOn (labels yTrue yPred : Array Nat) : Array (Array Nat) := Id.run do
+  let k := labels.size
+  let mut m : Array (Array Nat) := Array.mkArray k (Array.mkArray k 0)
+  for p in yTrue.zip yPred do
+    match labels.findIdx? (fun v => v == p.1), labels.findIdx? (fun v => v == p.2) with
+    | some i, some j =>
+      let r := m.getD i Array.empty
+      m := m.set! i (r.set! j (r.getD j 0 + 1))
+    | _, _ => pure ()
+  return m
+
+/-- The confusion matrix over the labels present in `yTrue` or `yPred` (`confusion_matrix`). -/
+def confusionMatrix (yTrue yPred : Array Nat) : Array (Array Nat) :=
+  confusionMatrixOn (labelsOf yTrue yPred) yTrue yPred
+
+/-- How per-class scores are combined (scikit-learn's `average`): `binary` reports label 1 only. -/
+inductive Average where
+  | binary | micro | macro | weighted
+  deriving BEq, Repr
+
+/-- Per-class precision, recall, F1 and support for `labels` (`precision_recall_fscore_support` with
+`average=None`). -/
+structure ClassScores where
+  labels : Array Nat
+  precision : Array Float
+  recall : Array Float
+  f1 : Array Float
+  support : Array Nat
+
+def ratio (a b : Nat) : Float := if b == 0 then 0.0 else a.toFloat / b.toFloat
+
+def f1Of (p r : Float) : Float := if p + r == 0.0 then 0.0 else 2.0 * p * r / (p + r)
+
+/-- Per-class scores over the labels present in either array. -/
+def precisionRecallFscoreSupport (yTrue yPred : Array Nat) : ClassScores :=
+  let labels := labelsOf yTrue yPred
+  let cm := confusionMatrixOn labels yTrue yPred
+  let k := labels.size
+  let at := fun (i j : Nat) => (cm.getD i Array.empty).getD j 0
+  let tp := (Array.range k).map (fun c => at c c)
+  let predicted := (Array.range k).map (fun c => (List.range k).foldl (fun s r => s + at r c) 0)
+  let actual := (Array.range k).map (fun c => (List.range k).foldl (fun s j => s + at c j) 0)
+  let p := (Array.range k).map (fun c => ratio (tp.getD c 0) (predicted.getD c 0))
+  let r := (Array.range k).map (fun c => ratio (tp.getD c 0) (actual.getD c 0))
+  { labels := labels, precision := p, recall := r,
+    f1 := (Array.range k).map (fun c => f1Of (p.getD c 0.0) (r.getD c 0.0)), support := actual }
+
+/-- Precision, recall and F1 combined with `avg`. -/
+def averaged (yTrue yPred : Array Nat) (avg : Average) : Float × Float × Float :=
+  let s := precisionRecallFscoreSupport yTrue yPred
+  let k := s.labels.size
+  match avg with
+  | .binary =>
+    let c := classIndex s.labels 1
+    if s.labels.contains 1 then (s.precision.getD c 0.0, s.recall.getD c 0.0, s.f1.getD c 0.0)
+    else (0.0, 0.0, 0.0)
+  | .micro =>
+    let cm := confusionMatrixOn s.labels yTrue yPred
+    let tp := (List.range k).foldl (fun acc c => acc + (cm.getD c Array.empty).getD c 0) 0
+    let p := ratio tp yPred.size
+    let r := ratio tp yTrue.size
+    (p, r, f1Of p r)
+  | .macro => (meanA s.precision, meanA s.recall, meanA s.f1)
+  | .weighted =>
+    let tot := (s.support.foldl (· + ·) 0).toFloat
+    let w := fun (a : Array Float) => (List.range k).foldl (fun acc c =>
+      acc + a.getD c 0.0 * (s.support.getD c 0).toFloat) 0.0 / (if tot == 0.0 then 1.0 else tot)
+    (w s.precision, w s.recall, w s.f1)
+
+/-- `precision_score(y_true, y_pred, average=avg)`. -/
+def precisionScore (yTrue yPred : Array Nat) (avg : Average) : Float := (averaged yTrue yPred avg).1
+
+/-- `recall_score(y_true, y_pred, average=avg)`. -/
+def recallScore (yTrue yPred : Array Nat) (avg : Average) : Float := (averaged yTrue yPred avg).2.1
+
+/-- `f1_score(y_true, y_pred, average=avg)`. -/
+def f1Score (yTrue yPred : Array Nat) (avg : Average) : Float := (averaged yTrue yPred avg).2.2
+
+def padL (w : Nat) (s : String) : String := String.leftpad w ' ' s
+
+/-- One row of the report: the name right-aligned in `w`, then the three scores and the support. -/
+def reportRow (w : Nat) (name : String) (p r f : Float) (support : Nat) : String :=
+  padL w name ++ " " ++ " " ++ padL 9 (fmt p 2) ++ " " ++ padL 9 (fmt r 2) ++ " " ++ padL 9 (fmt f 2) ++
+    " " ++ padL 9 (toString support)
+
+/-- The text report of `classification_report(y_true, y_pred)` (two decimals), line for line. -/
+def classificationReport (yTrue yPred : Array Nat) : String :=
+  let s := precisionRecallFscoreSupport yTrue yPred
+  let k := s.labels.size
+  let names := s.labels.map toString
+  let w := names.foldl (fun m nm => Nat.max m nm.length) 12
+  let head := padL w "" ++ " " ++ " " ++ padL 9 "precision" ++ " " ++ padL 9 "recall" ++ " " ++
+    padL 9 "f1-score" ++ " " ++ padL 9 "support"
+  let rows := (List.range k).map (fun c => reportRow w (names.getD c "") (s.precision.getD c 0.0)
+    (s.recall.getD c 0.0) (s.f1.getD c 0.0) (s.support.getD c 0))
+  let n := yTrue.size
+  let acc := padL w "accuracy" ++ " " ++ " " ++ padL 9 "" ++ " " ++ padL 9 "" ++ " " ++
+    padL 9 (fmt (accuracyScore yTrue yPred) 2) ++ " " ++ padL 9 (toString n)
+  let (mp, mr, mf) := averaged yTrue yPred .macro
+  let (wp, wr, wf) := averaged yTrue yPred .weighted
+  "\n".intercalate ([head, ""] ++ rows ++ ["", acc, reportRow w "macro avg" mp mr mf n,
+    reportRow w "weighted avg" wp wr wf n]) ++ "\n"
 
 end Leeai.Ml

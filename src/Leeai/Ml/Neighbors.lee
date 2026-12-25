@@ -1,0 +1,79 @@
+/-! Nearest neighbours (scikit-learn's `sklearn.neighbors`): brute-force Euclidean search; equal distances
+are ordered by training index, and a tied vote goes to the smallest label. -/
+import Leeai.Ml.Metrics
+
+namespace Leeai.Ml
+
+/-- The indices of the `k` training rows nearest to row `i` of `x`. -/
+def nearest {m n d : Nat} (train : Tensor [m, d]) (k : Nat) (x : Tensor [n, d]) (i : Nat) : Array Nat :=
+  let ds := (Array.range m).map (fun j => rowDist2 x i train j)
+  let ord := (Array.range m).qsort (fun a b =>
+    Float.lt (ds.getD a 0.0) (ds.getD b 0.0) || (ds.getD a 0.0 == ds.getD b 0.0 && a < b))
+  ord.extract 0 k
+
+/-- A fitted `KNeighborsClassifier`: the `nTrain` training rows and their labels. -/
+structure KNeighborsClassifier (d : Nat) where
+  k : Nat
+  nTrain : Nat
+  x : Tensor [nTrain, d]
+  y : Array Nat
+  classes : Array Nat
+
+namespace KNeighborsClassifier
+
+structure Params where
+  nNeighbors : Nat := 5
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Array Nat) : KNeighborsClassifier d :=
+  { k := p.nNeighbors, nTrain := n, x := x, y := y, classes := uniqueLabels y }
+
+/-- The votes of the `k` neighbours of row `i`, per class. -/
+def votes {n d : Nat} (m : KNeighborsClassifier d) (x : Tensor [n, d]) (i : Nat) : Array Nat :=
+  let nb := nearest m.x m.k x i
+  (Array.range m.classes.size).map (fun c =>
+    nb.foldl (fun s j => if m.y.getD j 0 == m.classes.getD c 0 then s + 1 else s) 0)
+
+/-- The fraction of neighbours in each class (`predict_proba`). -/
+def predictProba {n d : Nat} (m : KNeighborsClassifier d) (x : Tensor [n, d]) : Tensor [n, m.classes.size] :=
+  let k := m.classes.size
+  Tensor.ofArray [n, m.classes.size] ((Array.range n).foldl (fun acc i =>
+    acc ++ (m.votes x i).map (fun v => v.toFloat / (Nat.max 1 m.k).toFloat)) Array.empty)
+
+def predict {n d : Nat} (m : KNeighborsClassifier d) (x : Tensor [n, d]) : Array Nat :=
+  (Array.range n).map (fun i => m.classes.getD (argmaxN (m.votes x i)) 0)
+
+def score {n d : Nat} (m : KNeighborsClassifier d) (x : Tensor [n, d]) (y : Array Nat) : Float :=
+  accuracyScore y (m.predict x)
+
+def classifier {d : Nat} (p : Params) : Classifier d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end KNeighborsClassifier
+
+/-- A fitted `KNeighborsRegressor`: predicts the mean target of the `k` nearest rows. -/
+structure KNeighborsRegressor (d : Nat) where
+  k : Nat
+  nTrain : Nat
+  x : Tensor [nTrain, d]
+  y : Tensor [nTrain]
+
+namespace KNeighborsRegressor
+
+structure Params where
+  nNeighbors : Nat := 5
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Tensor [n]) : KNeighborsRegressor d :=
+  { k := p.nNeighbors, nTrain := n, x := x, y := y }
+
+def predict {n d : Nat} (m : KNeighborsRegressor d) (x : Tensor [n, d]) : Tensor [n] :=
+  Tensor.ofFn [n] (fun i =>
+    let nb := nearest m.x m.k x i
+    nb.foldl (fun s j => s + m.y.flat j) 0.0 / (Nat.max 1 nb.size).toFloat)
+
+def score {n d : Nat} (m : KNeighborsRegressor d) (x : Tensor [n, d]) (y : Tensor [n]) : Float :=
+  r2Score y (m.predict x)
+
+def regressor {d : Nat} (p : Params) : Regressor d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end KNeighborsRegressor
+
+end Leeai.Ml

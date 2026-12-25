@@ -1,4 +1,10 @@
 /-! leeai.ml: classical machine learning in the style of scikit-learn (after leanai's `ai/ml`): estimators
 are fitted to `Tensor [n, d]` data with labels `Ix n`, and a fitted model carries its feature count `d` in
 its type. -/
+import Leeai.Ml.Base
 import Leeai.Ml.Metrics
+import Leeai.Ml.Preprocessing
+import Leeai.Ml.Datasets
+import Leeai.Ml.LinearModel
+import Leeai.Ml.Neighbors
+import Leeai.Ml.NaiveBayes

@@ -1,0 +1,301 @@
+/-! Linear models (scikit-learn's `sklearn.linear_model`): `LinearRegression` (least squares through QR),
+`Ridge` (normal equations), `Lasso` (coordinate descent with scikit-learn's duality-gap stopping rule) and
+`LogisticRegression` (L2-penalized, binary or multinomial, solved by Newton's method with a backtracking
+line search). The intercept is never penalized; a fitted model carries its feature count `d`. -/
+import Leeai.Ml.Metrics
+import Leeai.Linalg
+
+namespace Leeai.Ml
+
+open Leeai.Tensor
+
+/-- The centered data and the means, for fitting an intercept (or zeros without one). -/
+def centerXY {n d : Nat} (fitIntercept : Bool) (x : Tensor [n, d]) (y : Tensor [n]) :
+    Tensor [n, d] × Tensor [n] × Tensor [d] × Float :=
+  if fitIntercept then
+    let mx := colMeans x
+    let my := y.mean
+    (centerRows x mx, y.addScalar (-my), mx, my)
+  else (x, y, Tensor.zeros [d], 0.0)
+
+/-! ## Least squares -/
+
+/-- A fitted `LinearRegression`: `predict x = x · coef + intercept`. -/
+structure LinearRegression (d : Nat) where
+  coef : Tensor [d]
+  intercept : Float
+
+namespace LinearRegression
+
+structure Params where
+  fitIntercept : Bool := true
+
+/-- Ordinary least squares (`n ≥ d`), through the QR factorization of the centered data. -/
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Tensor [n]) : LinearRegression d :=
+  let (xc, yc, mx, my) := centerXY p.fitIntercept x y
+  let w := Linalg.lstsq xc (Tensor.ofArray [n, 1] yc.data)
+  let coef := Tensor.ofArray [d] w.data
+  { coef := coef, intercept := my - mx.dot coef }
+
+def predict {n d : Nat} (m : LinearRegression d) (x : Tensor [n, d]) : Tensor [n] := linear x m.coef m.intercept
+
+/-- R² on `(x, y)`. -/
+def score {n d : Nat} (m : LinearRegression d) (x : Tensor [n, d]) (y : Tensor [n]) : Float := r2Score y (m.predict x)
+
+def regressor {d : Nat} (p : Params) : Regressor d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end LinearRegression
+
+/-- A fitted `Ridge` regression. -/
+structure Ridge (d : Nat) where
+  coef : Tensor [d]
+  intercept : Float
+
+namespace Ridge
+
+structure Params where
+  alpha : Float := 1.0
+  fitIntercept : Bool := true
+
+/-- Minimizes `‖y - Xw - b‖² + alpha ‖w‖²`: `(XcᵀXc + alpha I) w = Xcᵀ yc` on centered data. -/
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Tensor [n]) : Ridge d :=
+  let (xc, yc, mx, my) := centerXY p.fitIntercept x y
+  let xt := transpose xc
+  let a := (matmul xt xc) + (Tensor.eye d).scale p.alpha
+  let w := Linalg.solve a (matmul xt (Tensor.ofArray [n, 1] yc.data))
+  let coef := Tensor.ofArray [d] w.data
+  { coef := coef, intercept := my - mx.dot coef }
+
+def predict {n d : Nat} (m : Ridge d) (x : Tensor [n, d]) : Tensor [n] := linear x m.coef m.intercept
+
+def score {n d : Nat} (m : Ridge d) (x : Tensor [n, d]) (y : Tensor [n]) : Float := r2Score y (m.predict x)
+
+def regressor {d : Nat} (p : Params) : Regressor d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end Ridge
+
+/-! ## Lasso -/
+
+/-- A fitted `Lasso`; `nIter` sweeps were run. -/
+structure Lasso (d : Nat) where
+  coef : Tensor [d]
+  intercept : Float
+  nIter : Nat
+
+namespace Lasso
+
+structure Params where
+  alpha : Float := 1.0
+  maxIter : Nat := 1000
+  tol : Float := 1e-4
+  fitIntercept : Bool := true
+
+/-- The duality gap of the lasso problem `½‖y - Xw‖² + a ‖w‖₁` (scikit-learn's `enet_coordinate_descent`). -/
+def dualGap {n d : Nat} (xc : Tensor [n, d]) (yc : Tensor [n]) (w : Array Float) (r : Array Float) (a : Float) : Float :=
+  let xtr := (Array.range d).map (fun j => (List.range n).foldl (fun s i => s + xc.flat (i * d + j) * r.getD i 0.0) 0.0)
+  let dualNorm := xtr.foldl (fun m v => Float.max m (Float.abs v)) 0.0
+  let rNorm2 := r.foldl (fun s v => s + v * v) 0.0
+  let const := if Float.lt a dualNorm then a / dualNorm else 1.0
+  let gap := if Float.lt a dualNorm then 0.5 * (rNorm2 + rNorm2 * const * const) else rNorm2
+  let l1 := w.foldl (fun s v => s + Float.abs v) 0.0
+  let ry := (List.range n).foldl (fun s i => s + r.getD i 0.0 * yc.flat i) 0.0
+  gap + a * l1 - const * ry
+
+/-- Minimizes `(1 / 2n) ‖y - Xw - b‖² + alpha ‖w‖₁` by cyclic coordinate descent with soft thresholding,
+stopping as scikit-learn does: when the largest update is below `tol` times the largest weight and the
+duality gap is below `tol ‖y‖²`. -/
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Tensor [n]) : Lasso d := Id.run do
+  let (xc, yc, mx, my) := centerXY p.fitIntercept x y
+  let a := p.alpha * n.toFloat
+  let norms := (Array.range d).map (fun j => (List.range n).foldl (fun s i => s + xc.flat (i * d + j) * xc.flat (i * d + j)) 0.0)
+  let tol := p.tol * yc.dot yc
+  let mut w : Array Float := Array.mkArray d 0.0
+  let mut r : Array Float := yc.data
+  let mut it := 0
+  for k in List.range p.maxIter do
+    it := k + 1
+    let mut wMax := 0.0
+    let mut dMax := 0.0
+    for j in List.range d do
+      let nj := norms.getD j 0.0
+      if nj != 0.0 then
+        let wj := w.getD j 0.0
+        let rho := (List.range n).foldl (fun s i => s + xc.flat (i * d + j) * r.getD i 0.0) 0.0 + wj * nj
+        let s := if Float.lt a rho then rho - a else if Float.lt rho (-a) then rho + a else 0.0
+        let wNew := s / nj
+        let dw := wNew - wj
+        if dw != 0.0 then
+          for i in List.range n do
+            r := r.set! i (r.getD i 0.0 - xc.flat (i * d + j) * dw)
+          w := w.set! j wNew
+        dMax := Float.max dMax (Float.abs dw)
+        wMax := Float.max wMax (Float.abs wNew)
+    let check := wMax == 0.0 || Float.lt (dMax / wMax) p.tol || k + 1 == p.maxIter
+    if check && Float.lt (dualGap xc yc w r a) tol then break
+  let coef := Tensor.ofArray [d] w
+  return { coef := coef, intercept := my - mx.dot coef, nIter := it }
+
+def predict {n d : Nat} (m : Lasso d) (x : Tensor [n, d]) : Tensor [n] := linear x m.coef m.intercept
+
+def score {n d : Nat} (m : Lasso d) (x : Tensor [n, d]) (y : Tensor [n]) : Float := r2Score y (m.predict x)
+
+def regressor {d : Nat} (p : Params) : Regressor d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end Lasso
+
+/-! ## Logistic regression -/
+
+/-- A fitted `LogisticRegression` over `classes` (ascending). With two classes there is one weight row
+(the score of `classes[1]`, as scikit-learn's `coef_` of shape `(1, d)`); with more, one row per class
+(multinomial). -/
+structure LogisticRegression (d : Nat) where
+  classes : Array Nat
+  coef : Array (Tensor [d])
+  intercept : Array Float
+  nIter : Nat
+
+namespace LogisticRegression
+
+structure Params where
+  c : Float := 1.0
+  maxIter : Nat := 100
+  tol : Float := 1e-8
+  fitIntercept : Bool := true
+
+/-- The scores `x · wₖ + bₖ` of row `i` for the `r` weight rows packed in `th` (each `d + 1` long,
+intercept last). -/
+def scores {n d : Nat} (x : Tensor [n, d]) (i : Nat) (r : Nat) (th : Array Float) : Array Float :=
+  (Array.range r).map (fun k => (List.range d).foldl (fun s j => s + x.flat (i * d + j) * th.getD (k * (d + 1) + j) 0.0)
+    (th.getD (k * (d + 1) + d) 0.0))
+
+/-- Class probabilities from scores: a sigmoid for one row, softmax for several. -/
+def probsOf (z : Array Float) : Array Float :=
+  if z.size == 1 then
+    let p := sigmoid (z.getD 0 0.0)
+    #[1.0 - p, p]
+  else softmaxRow z
+
+/-- `log σ(v)` if `pos`, else `log (1 - σ(v))`, computed stably. -/
+def logSigmoid (v : Float) (pos : Bool) : Float :=
+  let lse := Float.max v 0.0 + Float.log (Float.exp (-(Float.abs v)) + 1.0)
+  if pos then v - lse else -lse
+
+/-- The penalized loss `Σ -log p(yᵢ) + ‖W‖² / (2C)`. -/
+def objective {n d : Nat} (x : Tensor [n, d]) (yi : Array Nat) (r : Nat) (lam : Float) (th : Array Float) : Float :=
+  let ll := (List.range n).foldl (fun s i =>
+    let z := scores x i r th
+    let lp := if r == 1 then logSigmoid (z.getD 0 0.0) (yi.getD i 0 == 1) else (logSoftmaxRow z).getD (yi.getD i 0) 0.0
+    s - lp) 0.0
+  let pen := (List.range th.size).foldl (fun s q => if q % (d + 1) == d then s else s + th.getD q 0.0 * th.getD q 0.0) 0.0
+  ll + 0.5 * lam * pen
+
+/-- The gradient and Hessian contributions of sample `i` added to `(g, h)`. -/
+def addSample {n d : Nat} (x : Tensor [n, d]) (yi : Array Nat) (r : Nat) (fitIntercept : Bool) (th : Array Float)
+    (i : Nat) (gh : Array Float × Array Float) : Array Float × Array Float := Id.run do
+  let q := d + 1
+  let np := r * q
+  let z := scores x i r th
+  let pr := if r == 1 then #[sigmoid (z.getD 0 0.0)] else softmaxRow z
+  let xi := (Array.range q).map (fun j => if j == d then (if fitIntercept then 1.0 else 0.0) else x.flat (i * d + j))
+  let mut g := gh.1
+  let mut h := gh.2
+  for a in List.range r do
+    let pa := pr.getD a 0.0
+    let ya := if r == 1 then (if yi.getD i 0 == 1 then 1.0 else 0.0) else (if yi.getD i 0 == a then 1.0 else 0.0)
+    for j in List.range q do
+      g := g.set! (a * q + j) (g.getD (a * q + j) 0.0 + (pa - ya) * xi.getD j 0.0)
+    for b in List.range r do
+      let wab := if r == 1 then pa * (1.0 - pa) else pa * ((if a == b then 1.0 else 0.0) - pr.getD b 0.0)
+      for j in List.range q do
+        let xj := wab * xi.getD j 0.0
+        for l in List.range q do
+          let at := (a * q + j) * np + b * q + l
+          h := h.set! at (h.getD at 0.0 + xj * xi.getD l 0.0)
+  return (g, h)
+
+/-- The gradient and Hessian of `objective` at `th` (plus `1e-8` on the intercepts' diagonal). -/
+def gradHess {n d : Nat} (x : Tensor [n, d]) (yi : Array Nat) (r : Nat) (lam : Float) (fitIntercept : Bool)
+    (th : Array Float) : Array Float × Array Float := Id.run do
+  let q := d + 1
+  let np := r * q
+  let (g0, h0) := (List.range n).foldl (fun gh i => addSample x yi r fitIntercept th i gh)
+    (Array.mkArray np 0.0, Array.mkArray (np * np) 0.0)
+  let mut g := g0
+  let mut h := h0
+  for u in List.range np do
+    let at := u * np + u
+    if u % q == d then
+      h := h.set! at (h.getD at 0.0 + 1e-8)
+    else
+      g := g.set! u (g.getD u 0.0 + lam * th.getD u 0.0)
+      h := h.set! at (h.getD at 0.0 + lam)
+  return (g, h)
+
+/-- `th - t·dir` for the first `t` in `1, ½, ¼, …` (30 tries) that does not increase the objective. -/
+def lineSearch {n d : Nat} (x : Tensor [n, d]) (yi : Array Nat) (r : Nat) (lam : Float) (th dir : Array Float)
+    (f : Float) : Option (Array Float × Float) := Id.run do
+  let mut t := 1.0
+  for _ in List.range 30 do
+    let cand := (Array.range th.size).map (fun u => th.getD u 0.0 - t * dir.getD u 0.0)
+    let fc := objective x yi r lam cand
+    if Float.le fc f then return some (cand, fc)
+    t := t * 0.5
+  return none
+
+/-- Minimizes `C Σ log-loss + ½‖W‖²` by Newton's method: the gradient and Hessian are exact, a `1e-8`
+added to the intercepts' diagonal fixes the softmax's shift invariance, and each step is halved until the
+loss decreases. -/
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Array Nat) : LogisticRegression d := Id.run do
+  let classes := uniqueLabels y
+  let k := classes.size
+  let r := if k ≤ 2 then 1 else k
+  let yi := y.map (classIndex classes)
+  let lam := 1.0 / p.c
+  let q := d + 1
+  let np := r * q
+  let mut th : Array Float := Array.mkArray np 0.0
+  let mut f := objective x yi r lam th
+  let mut it := 0
+  for step in List.range p.maxIter do
+    it := step + 1
+    let (g, h) := gradHess x yi r lam p.fitIntercept th
+    let gmax := g.foldl (fun m v => Float.max m (Float.abs v)) 0.0
+    if Float.lt gmax p.tol then break
+    let dir := Linalg.solve (Tensor.ofArray [np, np] h) (Tensor.ofArray [np, 1] g)
+    match lineSearch x yi r lam th dir.data f with
+    | some (t2, f2) =>
+      th := t2
+      f := f2
+    | none => break
+  let coef := (Array.range r).map (fun a => Tensor.ofFn [d] (fun j => th.getD (a * q + j) 0.0))
+  let icpt := (Array.range r).map (fun a => th.getD (a * q + d) 0.0)
+  return { classes := classes, coef := coef, intercept := icpt, nIter := it }
+
+/-- The scores `x · coefₖ + interceptₖ` (`decision_function`), one column per weight row. -/
+def decisionFunction {n d : Nat} (m : LogisticRegression d) (x : Tensor [n, d]) : Tensor [n, m.coef.size] :=
+  let r := m.coef.size
+  Tensor.ofFn [n, m.coef.size] (fun t =>
+    let i := t / r
+    let w := m.coef.getD (t % r) (Tensor.zeros [d])
+    (List.range d).foldl (fun s j => s + x.flat (i * d + j) * w.flat j) (m.intercept.getD (t % r) 0.0))
+
+/-- The class probabilities (`predict_proba`), one column per class. -/
+def predictProba {n d : Nat} (m : LogisticRegression d) (x : Tensor [n, d]) : Tensor [n, m.classes.size] :=
+  let z := m.decisionFunction x
+  let r := m.coef.size
+  Tensor.ofArray [n, m.classes.size] ((Array.range n).foldl (fun acc i =>
+    acc ++ probsOf ((Array.range r).map (fun a => z.flat (i * r + a)))) Array.empty)
+
+def predict {n d : Nat} (m : LogisticRegression d) (x : Tensor [n, d]) : Array Nat :=
+  let pr := m.predictProba x
+  let k := m.classes.size
+  (Array.range n).map (fun i => m.classes.getD (argmaxF ((Array.range k).map (fun c => pr.flat (i * k + c)))) 0)
+
+def score {n d : Nat} (m : LogisticRegression d) (x : Tensor [n, d]) (y : Array Nat) : Float :=
+  accuracyScore y (m.predict x)
+
+def classifier {d : Nat} (p : Params) : Classifier d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end LogisticRegression
+
+end Leeai.Ml

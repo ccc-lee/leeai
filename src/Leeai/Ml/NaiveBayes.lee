@@ -1,0 +1,59 @@
+/-! Gaussian naive Bayes (scikit-learn's `sklearn.naive_bayes.GaussianNB`): per class and feature a mean
+and a population variance; `varSmoothing` times the largest feature variance of the whole data is added to
+every variance, as in scikit-learn. -/
+import Leeai.Ml.Metrics
+
+namespace Leeai.Ml
+
+/-- A fitted `GaussianNB` over `classes` (ascending). -/
+structure GaussianNB (d : Nat) where
+  classes : Array Nat
+  classPrior : Array Float
+  theta : Array (Tensor [d])
+  var : Array (Tensor [d])
+  epsilon : Float
+
+namespace GaussianNB
+
+structure Params where
+  varSmoothing : Float := 1e-9
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) (y : Array Nat) : GaussianNB d :=
+  let classes := uniqueLabels y
+  let eps := p.varSmoothing * (colVars x).max
+  let rowsOf := fun (c : Nat) => (Array.range n).filter (fun i => y.getD i 0 == c)
+  let stats := classes.map (fun c =>
+    let xc := takeRows x (rowsOf c)
+    (colMeans xc, (colVars xc).addScalar eps, (rowsOf c).size))
+  { classes := classes, epsilon := eps,
+    classPrior := stats.map (fun s => s.2.2.toFloat / (Nat.max 1 n).toFloat),
+    theta := stats.map (fun s => s.1), var := stats.map (fun s => s.2.1) }
+
+/-- `log P(c) + log P(x | c)` of row `i` for every class. -/
+def jointLogLikelihood {n d : Nat} (m : GaussianNB d) (x : Tensor [n, d]) (i : Nat) : Array Float :=
+  (Array.range m.classes.size).map (fun c =>
+    let th := m.theta.getD c (Tensor.zeros [d])
+    let v := m.var.getD c (Tensor.ones [d])
+    (List.range d).foldl (fun s j =>
+      let dv := x.flat (i * d + j) - th.flat j
+      s - 0.5 * Float.log (2.0 * Float.pi * v.flat j) - 0.5 * dv * dv / v.flat j)
+      (Float.log (m.classPrior.getD c 1.0)))
+
+def predictLogProba {n d : Nat} (m : GaussianNB d) (x : Tensor [n, d]) : Tensor [n, m.classes.size] :=
+  Tensor.ofArray [n, m.classes.size] ((Array.range n).foldl (fun acc i =>
+    acc ++ Tensor.logSoftmaxRow (m.jointLogLikelihood x i)) Array.empty)
+
+def predictProba {n d : Nat} (m : GaussianNB d) (x : Tensor [n, d]) : Tensor [n, m.classes.size] :=
+  (m.predictLogProba x).map Float.exp
+
+def predict {n d : Nat} (m : GaussianNB d) (x : Tensor [n, d]) : Array Nat :=
+  (Array.range n).map (fun i => m.classes.getD (argmaxF (m.jointLogLikelihood x i)) 0)
+
+def score {n d : Nat} (m : GaussianNB d) (x : Tensor [n, d]) (y : Array Nat) : Float :=
+  accuracyScore y (m.predict x)
+
+def classifier {d : Nat} (p : Params) : Classifier d := ⟨fun _ x y => fun _ t => (fit p x y).predict t⟩
+
+end GaussianNB
+
+end Leeai.Ml

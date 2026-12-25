@@ -1,0 +1,160 @@
+/-! Datasets (scikit-learn's `sklearn.datasets`): the iris data, and generators driven by `Leeai.Rng` (so
+their random draws differ from numpy's; `makeMoons` without noise or shuffling equals scikit-learn's). -/
+import Leeai.Ml.Base
+
+namespace Leeai.Ml
+
+/-- The 150 iris flowers in `load_iris` order: sepal length, sepal width, petal length, petal width (cm). -/
+def irisData : Array Float := #[
+    5.1, 3.5, 1.4, 0.2, 4.9, 3.0, 1.4, 0.2, 4.7, 3.2, 1.3, 0.2, 4.6, 3.1, 1.5, 0.2, 5.0, 3.6, 1.4, 0.2,
+    5.4, 3.9, 1.7, 0.4, 4.6, 3.4, 1.4, 0.3, 5.0, 3.4, 1.5, 0.2, 4.4, 2.9, 1.4, 0.2, 4.9, 3.1, 1.5, 0.1,
+    5.4, 3.7, 1.5, 0.2, 4.8, 3.4, 1.6, 0.2, 4.8, 3.0, 1.4, 0.1, 4.3, 3.0, 1.1, 0.1, 5.8, 4.0, 1.2, 0.2,
+    5.7, 4.4, 1.5, 0.4, 5.4, 3.9, 1.3, 0.4, 5.1, 3.5, 1.4, 0.3, 5.7, 3.8, 1.7, 0.3, 5.1, 3.8, 1.5, 0.3,
+    5.4, 3.4, 1.7, 0.2, 5.1, 3.7, 1.5, 0.4, 4.6, 3.6, 1.0, 0.2, 5.1, 3.3, 1.7, 0.5, 4.8, 3.4, 1.9, 0.2,
+    5.0, 3.0, 1.6, 0.2, 5.0, 3.4, 1.6, 0.4, 5.2, 3.5, 1.5, 0.2, 5.2, 3.4, 1.4, 0.2, 4.7, 3.2, 1.6, 0.2,
+    4.8, 3.1, 1.6, 0.2, 5.4, 3.4, 1.5, 0.4, 5.2, 4.1, 1.5, 0.1, 5.5, 4.2, 1.4, 0.2, 4.9, 3.1, 1.5, 0.2,
+    5.0, 3.2, 1.2, 0.2, 5.5, 3.5, 1.3, 0.2, 4.9, 3.6, 1.4, 0.1, 4.4, 3.0, 1.3, 0.2, 5.1, 3.4, 1.5, 0.2,
+    5.0, 3.5, 1.3, 0.3, 4.5, 2.3, 1.3, 0.3, 4.4, 3.2, 1.3, 0.2, 5.0, 3.5, 1.6, 0.6, 5.1, 3.8, 1.9, 0.4,
+    4.8, 3.0, 1.4, 0.3, 5.1, 3.8, 1.6, 0.2, 4.6, 3.2, 1.4, 0.2, 5.3, 3.7, 1.5, 0.2, 5.0, 3.3, 1.4, 0.2,
+    7.0, 3.2, 4.7, 1.4, 6.4, 3.2, 4.5, 1.5, 6.9, 3.1, 4.9, 1.5, 5.5, 2.3, 4.0, 1.3, 6.5, 2.8, 4.6, 1.5,
+    5.7, 2.8, 4.5, 1.3, 6.3, 3.3, 4.7, 1.6, 4.9, 2.4, 3.3, 1.0, 6.6, 2.9, 4.6, 1.3, 5.2, 2.7, 3.9, 1.4,
+    5.0, 2.0, 3.5, 1.0, 5.9, 3.0, 4.2, 1.5, 6.0, 2.2, 4.0, 1.0, 6.1, 2.9, 4.7, 1.4, 5.6, 2.9, 3.6, 1.3,
+    6.7, 3.1, 4.4, 1.4, 5.6, 3.0, 4.5, 1.5, 5.8, 2.7, 4.1, 1.0, 6.2, 2.2, 4.5, 1.5, 5.6, 2.5, 3.9, 1.1,
+    5.9, 3.2, 4.8, 1.8, 6.1, 2.8, 4.0, 1.3, 6.3, 2.5, 4.9, 1.5, 6.1, 2.8, 4.7, 1.2, 6.4, 2.9, 4.3, 1.3,
+    6.6, 3.0, 4.4, 1.4, 6.8, 2.8, 4.8, 1.4, 6.7, 3.0, 5.0, 1.7, 6.0, 2.9, 4.5, 1.5, 5.7, 2.6, 3.5, 1.0,
+    5.5, 2.4, 3.8, 1.1, 5.5, 2.4, 3.7, 1.0, 5.8, 2.7, 3.9, 1.2, 6.0, 2.7, 5.1, 1.6, 5.4, 3.0, 4.5, 1.5,
+    6.0, 3.4, 4.5, 1.6, 6.7, 3.1, 4.7, 1.5, 6.3, 2.3, 4.4, 1.3, 5.6, 3.0, 4.1, 1.3, 5.5, 2.5, 4.0, 1.3,
+    5.5, 2.6, 4.4, 1.2, 6.1, 3.0, 4.6, 1.4, 5.8, 2.6, 4.0, 1.2, 5.0, 2.3, 3.3, 1.0, 5.6, 2.7, 4.2, 1.3,
+    5.7, 3.0, 4.2, 1.2, 5.7, 2.9, 4.2, 1.3, 6.2, 2.9, 4.3, 1.3, 5.1, 2.5, 3.0, 1.1, 5.7, 2.8, 4.1, 1.3,
+    6.3, 3.3, 6.0, 2.5, 5.8, 2.7, 5.1, 1.9, 7.1, 3.0, 5.9, 2.1, 6.3, 2.9, 5.6, 1.8, 6.5, 3.0, 5.8, 2.2,
+    7.6, 3.0, 6.6, 2.1, 4.9, 2.5, 4.5, 1.7, 7.3, 2.9, 6.3, 1.8, 6.7, 2.5, 5.8, 1.8, 7.2, 3.6, 6.1, 2.5,
+    6.5, 3.2, 5.1, 2.0, 6.4, 2.7, 5.3, 1.9, 6.8, 3.0, 5.5, 2.1, 5.7, 2.5, 5.0, 2.0, 5.8, 2.8, 5.1, 2.4,
+    6.4, 3.2, 5.3, 2.3, 6.5, 3.0, 5.5, 1.8, 7.7, 3.8, 6.7, 2.2, 7.7, 2.6, 6.9, 2.3, 6.0, 2.2, 5.0, 1.5,
+    6.9, 3.2, 5.7, 2.3, 5.6, 2.8, 4.9, 2.0, 7.7, 2.8, 6.7, 2.0, 6.3, 2.7, 4.9, 1.8, 6.7, 3.3, 5.7, 2.1,
+    7.2, 3.2, 6.0, 1.8, 6.2, 2.8, 4.8, 1.8, 6.1, 3.0, 4.9, 1.8, 6.4, 2.8, 5.6, 2.1, 7.2, 3.0, 5.8, 1.6,
+    7.4, 2.8, 6.1, 1.9, 7.9, 3.8, 6.4, 2.0, 6.4, 2.8, 5.6, 2.2, 6.3, 2.8, 5.1, 1.5, 6.1, 2.6, 5.6, 1.4,
+    7.7, 3.0, 6.1, 2.3, 6.3, 3.4, 5.6, 2.4, 6.4, 3.1, 5.5, 1.8, 6.0, 3.0, 4.8, 1.8, 6.9, 3.1, 5.4, 2.1,
+    6.7, 3.1, 5.6, 2.4, 6.9, 3.1, 5.1, 2.3, 5.8, 2.7, 5.1, 1.9, 6.8, 3.2, 5.9, 2.3, 6.7, 3.3, 5.7, 2.5,
+    6.7, 3.0, 5.2, 2.3, 6.3, 2.5, 5.0, 1.9, 6.5, 3.0, 5.2, 2.0, 6.2, 3.4, 5.4, 2.3, 5.9, 3.0, 5.1, 1.8]
+
+/-- `load_iris()`: the features and the classes (0 setosa, 1 versicolor, 2 virginica; 50 of each). -/
+def loadIris : Tensor [150, 4] × Array Nat :=
+  (Tensor.ofArray [150, 4] irisData, (Array.range 150).map (fun i => i / 50))
+
+def irisFeatureNames : Array String :=
+  #["sepal length (cm)", "sepal width (cm)", "petal length (cm)", "petal width (cm)"]
+
+def irisTargetNames : Array String := #["setosa", "versicolor", "virginica"]
+
+/-- Rows of `x` and labels of `y` in the order of a random permutation. -/
+def shuffleRows {n d : Nat} (x : Tensor [n, d]) (y : Array Nat) (g : Rng) : Tensor [n, d] × Array Nat × Rng :=
+  let (perm, g) := Rng.perm n g
+  (Tensor.ofArray [n, d] (takeRows x perm).data, takeLabels y perm, g)
+
+structure BlobsParams where
+  centers : Nat := 3
+  clusterStd : Float := 1.0
+  centerBox : Float × Float := (-10.0, 10.0)
+  shuffle : Bool := true
+  seed : Nat := 0
+
+/-- Gaussian blobs around given centers (`make_blobs(centers=array)`): `n / k` samples per center, the
+first `n % k` centers one more. -/
+def makeBlobsAt {n d k : Nat} (centers : Tensor [k, d]) (std : Float) (shuffle : Bool) (seed : Nat) :
+    Tensor [n, d] × Array Nat := Id.run do
+  let mut g := Rng.seed seed
+  let mut xs : Array Float := Array.empty
+  let mut ys : Array Nat := Array.empty
+  for c in List.range k do
+    let m := n / k + (if c < n % k then 1 else 0)
+    for _ in List.range m do
+      for j in List.range d do
+        let (z, g') := g.normal
+        g := g'
+        xs := xs.push (centers.flat (c * d + j) + std * z)
+      ys := ys.push c
+  let x := Tensor.ofArray [n, d] xs
+  if shuffle then
+    let (x, y, _) := shuffleRows x ys g
+    return (x, y)
+  return (x, ys)
+
+/-- `make_blobs(n_samples=n, n_features=d, centers=p.centers, …)`: centers uniform in `centerBox`. -/
+def makeBlobs (n d : Nat) (p : BlobsParams) : Tensor [n, d] × Array Nat :=
+  let (lo, hi) := p.centerBox
+  let (c, _) := Tensor.rand [p.centers, d] lo hi (Rng.seed (p.seed + 7919))
+  makeBlobsAt (n := n) c p.clusterStd p.shuffle p.seed
+
+structure MoonsParams where
+  noise : Float := 0.0
+  shuffle : Bool := true
+  seed : Nat := 0
+
+/-- Two interleaving half circles (`make_moons`): `n / 2` outer points (label 0), the rest inner (label 1). -/
+def makeMoons (n : Nat) (p : MoonsParams) : Tensor [n, 2] × Array Nat := Id.run do
+  let nOut := n / 2
+  let nIn := n - nOut
+  let mut xs : Array Float := Array.empty
+  let mut ys : Array Nat := Array.empty
+  let ang := fun (i m : Nat) => if m ≤ 1 then 0.0 else Float.pi * i.toFloat / (m - 1).toFloat
+  for i in List.range nOut do
+    xs := (xs.push (Float.cos (ang i nOut))).push (Float.sin (ang i nOut))
+    ys := ys.push 0
+  for i in List.range nIn do
+    xs := (xs.push (1.0 - Float.cos (ang i nIn))).push (1.0 - Float.sin (ang i nIn) - 0.5)
+    ys := ys.push 1
+  let mut g := Rng.seed p.seed
+  let mut x := Tensor.ofArray [n, 2] xs
+  let mut y := ys
+  if p.shuffle then
+    let (x', y', g') := shuffleRows x y g
+    x := x'
+    y := y'
+    g := g'
+  if p.noise != 0.0 then
+    let (z, _) := Tensor.randn [n, 2] p.noise g
+    x := x + z
+  return (x, y)
+
+structure RegressionParams where
+  nInformative : Nat := 10
+  noise : Float := 0.0
+  bias : Float := 0.0
+  seed : Nat := 0
+
+/-- A random linear regression problem (`make_regression`): standard normal features, the first
+`nInformative` coefficients uniform in `[0, 100)`, the rest 0; `(x, y, coef)`. -/
+def makeRegression (n d : Nat) (p : RegressionParams) : Tensor [n, d] × Tensor [n] × Tensor [d] :=
+  let g := Rng.seed p.seed
+  let (x, g) := Tensor.randn [n, d] 1.0 g
+  let (c, g) := Tensor.rand [d] 0.0 100.0 g
+  let coef := Tensor.ofFn [d] (fun j => if j < p.nInformative then c.flat j else 0.0)
+  let (e, _) := Tensor.randn [n] p.noise g
+  (x, (linear x coef p.bias) + e, coef)
+
+structure ClassificationParams where
+  nInformative : Nat := 2
+  nClasses : Nat := 2
+  classSep : Float := 1.0
+  shuffle : Bool := true
+  seed : Nat := 0
+
+/-- A simpler `make_classification`: class `c` is a standard normal cloud around a vertex of the hypercube
+`[-classSep, classSep]^nInformative` (bit `j` of `c` picks the sign of coordinate `j`) in the first
+`nInformative` features; the other features are pure noise. Classes take turns, so they are balanced. -/
+def makeClassification (n d : Nat) (p : ClassificationParams) : Tensor [n, d] × Array Nat :=
+  let (z, g) := Tensor.randn [n, d] 1.0 (Rng.seed p.seed)
+  let k := Nat.max 1 p.nClasses
+  let y := (Array.range n).map (fun i => i % k)
+  let x := Tensor.ofFn [n, d] (fun q =>
+    let i := q / d
+    let j := q % d
+    let c := i % k
+    let off := if j < p.nInformative then (if (c / 2 ^ j) % 2 == 1 then p.classSep else -p.classSep) else 0.0
+    z.flat q + off)
+  if p.shuffle then
+    let (x, y, _) := shuffleRows x y g
+    (x, y)
+  else (x, y)
+
+end Leeai.Ml

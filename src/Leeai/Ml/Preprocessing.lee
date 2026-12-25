@@ -1,0 +1,119 @@
+/-! Preprocessing (scikit-learn's `sklearn.preprocessing` and `train_test_split`): scalers fitted on
+`Tensor [n, d]` keep `d` in their type, so transforming data with another number of features does not
+type-check. -/
+import Leeai.Ml.Base
+
+namespace Leeai.Ml
+
+open Leeai.Tensor
+
+/-- A fitted `StandardScaler`: `(x - mean) / scale`, with the population standard deviation as scale
+(1 for a constant feature). -/
+structure StandardScaler (d : Nat) where
+  mean : Tensor [d]
+  var : Tensor [d]
+  scale : Tensor [d]
+
+namespace StandardScaler
+
+structure Params where
+  withMean : Bool := true
+  withStd : Bool := true
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) : StandardScaler d :=
+  let mu := if p.withMean then colMeans x else Tensor.zeros [d]
+  let v := colVars x
+  let sc := if p.withStd then v.map (fun s => if s == 0.0 then 1.0 else Float.sqrt s) else Tensor.ones [d]
+  { mean := mu, var := v, scale := sc }
+
+def transform {n d : Nat} (s : StandardScaler d) (x : Tensor [n, d]) : Tensor [n, d] :=
+  Tensor.ofFn [n, d] (fun q => (x.flat q - s.mean.flat (q % d)) / s.scale.flat (q % d))
+
+def inverseTransform {n d : Nat} (s : StandardScaler d) (x : Tensor [n, d]) : Tensor [n, d] :=
+  Tensor.ofFn [n, d] (fun q => x.flat q * s.scale.flat (q % d) + s.mean.flat (q % d))
+
+/-- The fitted scaler and the transformed data. -/
+def fitTransform {n d : Nat} (p : Params) (x : Tensor [n, d]) : StandardScaler d × Tensor [n, d] :=
+  let s := fit p x
+  (s, s.transform x)
+
+end StandardScaler
+
+/-- A fitted `MinMaxScaler`: `x * scale + min` maps each feature's range onto `featureRange`. -/
+structure MinMaxScaler (d : Nat) where
+  dataMin : Tensor [d]
+  dataMax : Tensor [d]
+  scale : Tensor [d]
+  min : Tensor [d]
+
+namespace MinMaxScaler
+
+structure Params where
+  featureRange : Float × Float := (0.0, 1.0)
+
+def fit {n d : Nat} (p : Params) (x : Tensor [n, d]) : MinMaxScaler d :=
+  let lo := Tensor.ofFn [d] (fun j => (List.range n).foldl (fun m i => Float.min m (x.flat (i * d + j))) Float.inf)
+  let hi := Tensor.ofFn [d] (fun j => (List.range n).foldl (fun m i => Float.max m (x.flat (i * d + j))) (-Float.inf))
+  let (a, b) := p.featureRange
+  let sc := Tensor.ofFn [d] (fun j =>
+    let r := hi.flat j - lo.flat j
+    (b - a) / (if r == 0.0 then 1.0 else r))
+  { dataMin := lo, dataMax := hi, scale := sc, min := Tensor.ofFn [d] (fun j => a - lo.flat j * sc.flat j) }
+
+def transform {n d : Nat} (s : MinMaxScaler d) (x : Tensor [n, d]) : Tensor [n, d] :=
+  Tensor.ofFn [n, d] (fun q => x.flat q * s.scale.flat (q % d) + s.min.flat (q % d))
+
+def inverseTransform {n d : Nat} (s : MinMaxScaler d) (x : Tensor [n, d]) : Tensor [n, d] :=
+  Tensor.ofFn [n, d] (fun q => (x.flat q - s.min.flat (q % d)) / s.scale.flat (q % d))
+
+def fitTransform {n d : Nat} (p : Params) (x : Tensor [n, d]) : MinMaxScaler d × Tensor [n, d] :=
+  let s := fit p x
+  (s, s.transform x)
+
+end MinMaxScaler
+
+/-- `choose n k`, reducible so that output shapes compute. -/
+@[reducible] def nChoose : Nat → Nat → Nat
+  | _, 0 => 1
+  | 0, _ + 1 => 0
+  | n + 1, k + 1 => nChoose n k + nChoose n (k + 1)
+
+/-- The non-decreasing index lists of length `t` over `0 … d-1` starting at `s` or above, in
+lexicographic order (`itertools.combinations_with_replacement`). -/
+def monomials (d : Nat) : Nat → Nat → List (List Nat)
+  | 0, _ => [[]]
+  | t + 1, s => ((List.range d).filter (fun i => s ≤ i)).flatMap (fun i => (monomials d t i).map (fun l => i :: l))
+
+/-- All monomials of degree `0 … degree` in `d` variables, in scikit-learn's order. -/
+def polyTerms (d degree : Nat) : List (List Nat) := (List.range (degree + 1)).flatMap (fun t => monomials d t 0)
+
+/-- Polynomial features of degree at most `degree`, bias column first
+(`PolynomialFeatures(degree).fit_transform`): `1, x₀, x₁, x₀², x₀x₁, x₁²` for `d = 2`, `degree = 2`. -/
+def polynomialFeatures {n d : Nat} (degree : Nat) (x : Tensor [n, d]) : Tensor [n, nChoose (d + degree) degree] :=
+  let terms := (polyTerms d degree).toArray
+  let w := nChoose (d + degree) degree
+  Tensor.ofFn [n, nChoose (d + degree) degree] (fun q =>
+    let i := q / w
+    (terms.getD (q % w) []).foldl (fun acc j => acc * x.flat (i * d + j)) 1.0)
+
+/-- A shuffled split into `n - nTest` training and `nTest` test rows (`train_test_split` with an integer
+`test_size`; the permutation comes from `Leeai.Rng`, so it is not numpy's): `(xTrain, xTest, yTrain,
+yTest)`. -/
+def trainTestSplit {n d : Nat} (nTest seed : Nat) (x : Tensor [n, d]) (y : Array Nat) :
+    Tensor [n - nTest, d] × Tensor [nTest, d] × Array Nat × Array Nat :=
+  let (perm, _) := Rng.perm n (Rng.seed seed)
+  let test := perm.extract 0 nTest
+  let train := perm.extract nTest n
+  (Tensor.ofArray [n - nTest, d] (takeRows x train).data, Tensor.ofArray [nTest, d] (takeRows x test).data,
+    takeLabels y train, takeLabels y test)
+
+/-- `trainTestSplit` for regression targets. -/
+def trainTestSplitReg {n d : Nat} (nTest seed : Nat) (x : Tensor [n, d]) (y : Tensor [n]) :
+    Tensor [n - nTest, d] × Tensor [nTest, d] × Tensor [n - nTest] × Tensor [nTest] :=
+  let (perm, _) := Rng.perm n (Rng.seed seed)
+  let test := perm.extract 0 nTest
+  let train := perm.extract nTest n
+  (Tensor.ofArray [n - nTest, d] (takeRows x train).data, Tensor.ofArray [nTest, d] (takeRows x test).data,
+    Tensor.ofArray [n - nTest] (takeVec y train).data, Tensor.ofArray [nTest] (takeVec y test).data)
+
+end Leeai.Ml

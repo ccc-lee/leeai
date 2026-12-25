@@ -1,0 +1,55 @@
+-- leeai.ml I against scikit-learn 1.9.1 on iris (petal width regressed on the other three columns).
+import Leeai
+open Leeai
+open Leeai.Ml
+
+def fl {s : Shape} (t : Tensor s) : String := showFloats t.data 4
+def iris := loadIris
+def x : Tensor [150, 4] := iris.1
+def y : Array Nat := iris.2
+def xr : Tensor [150, 3] := Tensor.ofFn [150, 3] (fun k => x.flat ((k / 3) * 4 + k % 3))
+def yr : Tensor [150] := Tensor.ofFn [150] (fun i => x.flat (i * 4 + 3))
+
+def lr := LinearRegression.fit {} xr yr
+#eval (fl lr.coef, fmt lr.intercept 4, fmt (lr.score xr yr) 4)
+-- expect: ("[-0.2073, 0.2228, 0.5241]", "-0.2403", "0.9379")
+#eval (fmt (meanSquaredError yr (lr.predict xr)) 4, fmt (meanAbsoluteError yr (lr.predict xr)) 4)
+-- expect: ("0.0359", "0.1431")
+#eval let m := Ridge.fit { alpha := 10.0 } xr yr; (fl m.coef, fmt m.intercept 4)
+-- expect: ("[-0.0358, 0.0705, 0.4286]", "-0.4181")
+#eval let m := Lasso.fit { alpha := 0.1 } xr yr; (fl m.coef, fmt m.intercept 4)
+-- expect: ("[0.0000, 0.0000, 0.3835]", "-0.2417")
+
+def lg := LogisticRegression.fit {} x y
+#eval (fmt (lg.score x y) 4, showFloats ((lg.predictProba x).data.extract 0 3) 3, showFloats ((lg.predictProba x).data.extract 300 303) 3)
+-- expect: ("0.9733", "[0.982, 0.018, 0.000]", "[0.000, 0.004, 0.996]")
+#eval (fmt ((KNeighborsClassifier.fit {} x y).score x y) 4, fmt ((KNeighborsRegressor.fit { nNeighbors := 3 } xr yr).score xr yr) 4)
+-- expect: ("0.9667", "0.9677")
+
+def ynb := (GaussianNB.fit {} x y).predict x
+#eval (fmt (accuracyScore y ynb) 4, confusionMatrix y ynb)
+-- expect: ("0.9600", #[#[50, 0, 0], #[0, 47, 3], #[0, 3, 47]])
+#eval (fmt (f1Score y ynb .macro) 4, fmt (precisionScore y ynb .weighted) 4, fmt (recallScore y ynb .micro) 4)
+-- expect: ("0.9600", "0.9600", "0.9600")
+#eval IO.print (classificationReport y ynb)
+-- expect:               precision    recall  f1-score   support
+-- expect:
+-- expect:            0       1.00      1.00      1.00        50
+-- expect:            1       0.94      0.94      0.94        50
+-- expect:            2       0.94      0.94      0.94        50
+-- expect:
+-- expect:     accuracy                           0.96       150
+-- expect:    macro avg       0.96      0.96      0.96       150
+-- expect: weighted avg       0.96      0.96      0.96       150
+
+def st := StandardScaler.fitTransform {} x
+#eval (fl st.1.mean, showFloats (st.2.data.extract 0 4) 4)
+-- expect: ("[5.8433, 3.0573, 3.7580, 1.1993]", "[-0.9007, 1.0190, -1.3402, -1.3154]")
+#eval showFloats ((MinMaxScaler.fitTransform {} x).2.data.extract 0 4) 4
+-- expect: "[0.2222, 0.6250, 0.0678, 0.0417]"
+#eval fl (polynomialFeatures 2 (Tensor.ofArray [1, 2] #[2.0, 3.0]))
+-- expect: "[1.0000, 2.0000, 3.0000, 4.0000, 6.0000, 9.0000]"
+def blobs := makeBlobs 30 2 {}
+def moons := makeMoons 20 {}
+#eval (blobs.1.data.size, (uniqueLabels blobs.2).size, moons.1.data.size, (uniqueLabels moons.2).size)
+-- expect: (60, 3, 40, 2)
