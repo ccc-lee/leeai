@@ -5,7 +5,7 @@
 # `-- expect:` lines.
 # An example marked `-- leeai: slow` runs only with --all; one marked `-- needs: DIR` is skipped when DIR
 # is missing (data/ is downloaded by scripts/, not committed).
-# LEE: the lee executable (default: lee on PATH, Lee 1.4.4 or newer).
+# LEE: the lee executable (default: lee on PATH, Lee 1.4.4 or newer; tested with 1.4.14).
 # Memory (8 GB machine): every step runs under scripts/memcap.sh, which kills it when it and its children
 # use more than LEEAI_MEM_MB megabytes (default 3000); `lee test` runs LEEAI_JOBS files at a time (default 2).
 set -e

@@ -8,7 +8,7 @@ through Metal Performance Shaders), and packages in the spirit of PyTorch, NumPy
 
 - Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md)
 - What leeai needs from Lee: [doc/lee-requests.md](doc/lee-requests.md)
-- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer). Every step runs under a memory cap
+- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer; tested with 1.4.14). Every step runs under a memory cap
   (`LEEAI_MEM_MB`, default 3000).
 
 ```lean

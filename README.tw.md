@@ -8,7 +8,7 @@ scikit-learn、gym、scipy、networkx 與 sympy 的套件。
 
 - 路線圖：[doc/roadmap.md](doc/roadmap.md)
 - leeai 需要 Lee 提供的功能：[doc/lee-requests.md](doc/lee-requests.md)
-- 測試：`./test.sh`（用 `LEE` 指定 lee 執行檔；需要 Lee 1.4.4 以上）。每一步都有記憶體上限（`LEEAI_MEM_MB`，預設 3000）。
+- 測試：`./test.sh`（用 `LEE` 指定 lee 執行檔；需要 Lee 1.4.4 以上，已用 1.4.14 測試）。每一步都有記憶體上限（`LEEAI_MEM_MB`，預設 3000）。
 
 ```lean
 import Leeai
