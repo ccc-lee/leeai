@@ -26,7 +26,7 @@ def b : Tensor [3, 2] := a.transpose
 |---|---|---|
 | core | `Tensor`, `NdArray`, `Linalg`, `Numerics`, `Rand` | shape-typed tensors; NumPy-style extras; `det`, `solve`, `inv`, LU, Cholesky, QR, `eigh`, SVD, `lstsq`, `pinv`; FFT, convolution, integration, `polyfit`, `interp`, CSR sparse matrices; a reproducible PRNG |
 | autodiff | `Ir`, `Autograd`, `Ops`, `Proofs` | op IR with reference semantics, reverse mode by tracing, forward mode, the backward pass as IR; proofs that the reverse rules equal the symbolic derivative |
-| backend | `Mlir` | tapes lowered to linalg/tensor/arith/math, run with `mlir-runner`; targets `cpu` (f64), `f32`, `mps` |
+| backend | `Mlir`, `Metal` | tapes lowered to linalg/tensor/arith/math, run with `mlir-runner`; targets `cpu` (f64), `f32`, `mps`; or a whole tape as generated Metal kernels on the Apple GPU |
 | nn | `Nn/` | parameters, `Linear`, `Conv2d`, LeNet, LayerNorm, BatchNorm, GroupNorm, ResNet, embeddings, multi-head attention, Transformer, SGD/Adam/AdamW and schedules, training compiled to MLIR, safetensors and PyTorch `.pt`, Llama inference (SmolLM2) with a BPE tokenizer, DDPM |
 | rstat | `RStat/` | R's API: descriptive statistics, `summary`, 17 distributions (d/p/q/r), `t.test` and other tests printed like R, `aov`, `p.adjust`, `lm`, `prcomp` |
 | world | `World/` | gym-like environments (CartPole-v1, FrozenLake-v1), `make`, Q-learning, REINFORCE, PPO, a gymnasium bridge |
@@ -59,6 +59,7 @@ and checks them all). MNIST needs `scripts/get-mnist.sh`, CIFAR-10 `scripts/get-
 | `rstat_demo.lee` | R-style statistics | output as R prints it |
 | `plot_demo.lee` | six R-style plots on one page, SVG and interactive HTML | `build/plot_demo.svg`, `.html` |
 | `anim_pythagoras.lee` | a 14-second Pythagorean theorem animation | `build/anim_pythagoras.svg` plays in a browser |
+| `metal_bench.lee` | one MLP training step (forward + backward) on the GPU with generated Metal kernels, against MLIR cpu/mps | 0.91 s for compile + 20 steps vs 5–7 s through MLIR |
 | `ml_demo.lee` | iris: PCA, a regression line, k-means, kNN decision regions, drawn with plot | same numbers as scikit-learn |
 | `frozenlake.lee` | Q-learning on the slippery FrozenLake | greedy success 0.736 (optimum ≈ 0.74) |
 | `cartpole.lee` | REINFORCE and PPO on CartPole-v1 with nn networks | PPO solves it (greedy mean ≥ 475), 70 s |

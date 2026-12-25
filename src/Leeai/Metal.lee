@@ -1,0 +1,389 @@
+/-! The Metal backend: a whole tape (`Leeai.Autograd`) runs on the Apple GPU.
+
+`emit` writes Metal Shading Language source with one kernel per computed node (leaves and constants
+are data): one GPU thread per element of the node, which gathers what it needs from its arguments'
+buffers, with every shape baked in as a constant. Matrix products, reductions, softmax, convolutions
+and pooling loop inside the thread; the backward ops (`scatterRows`, `unpick`, `maxAxisBack`,
+`maxPoolBack`, `conv2dBackInput`, …) are written as gathers over the output element too, so no
+kernel needs atomics. With it comes a plan (buffers and their sizes, the leaves' and constants'
+data, the kernels in tape order with their argument buffers, the outputs).
+
+`runtime/metal/leeai_metal.m` is the host: built with the system clang into `build/` (like the MPS
+runtime of `Leeai.Mlir`), it compiles the source with `newLibraryWithSource`, encodes every kernel
+in one command buffer and prints the outputs as the 64 bits of their values widened to `f64`, which
+come back through `Mlir.bitsOf`. Apple GPUs have no `f64`: everything is computed in `f32`. -/
+import Leeai.Mlir
+
+namespace Leeai
+
+namespace Metal
+
+/-- `{`, for interpolated strings. -/
+def lb : String := "{"
+
+/-- A float as an MSL `float` expression. -/
+def flit (x : Float) : String :=
+  if x.isNaN then "NAN"
+  else if x.isInf || Float.lt 3.4028234663852886e38 (Float.abs x) then
+    (if Float.lt x 0.0 then "(-INFINITY)" else "INFINITY")
+  else
+    let s := toString x
+    let t := if ".".isInfixOf s || "e".isInfixOf s then s else s ++ ".0"
+    "(" ++ t ++ "f)"
+
+/-- An unsigned literal. -/
+def u (n : Nat) : String := s!"{n}u"
+
+def dm (s : Shape) (i : Nat) : Nat := s.getD i 0
+
+/-- `uint i{j} = …;`: the multi-index of element `gid` of shape `s`. -/
+def idxLines (s : Shape) : List String :=
+  let st := Shape.strides s
+  (List.range s.length).map (fun j => s!"uint i{j} = (gid / {u (st.getD j 1)}) % {u (s.getD j 1)};")
+
+/-- The flat index into shape `s` of the multi-index `es` (expressions). -/
+def flatOf (s : Shape) (es : List String) : String :=
+  let ts := (List.zip (Shape.strides s) es).map (fun (p : Nat × String) => s!"{p.2} * {u p.1}")
+  if ts.isEmpty then "0u" else " + ".intercalate ts
+
+/-- `body` inside nested `for` loops over `(variable, extent)`. -/
+def loops (ls : List (String × Nat)) (body : List String) : List String :=
+  ls.foldr (fun (l : String × Nat) (acc : List String) =>
+    [s!"for (uint {l.1} = 0u; {l.1} < {u l.2}; {l.1}++) {lb}"] ++ acc.map (fun x => "  " ++ x) ++ ["}"]) body
+
+/-- `u x` for the variable `x`. -/
+def ufExpr : Unary → String
+  | .neg => "(-x)"
+  | .exp => "exp(x)"
+  | .log => "log(x)"
+  | .relu => "(x < 0.0f ? 0.0f : x)"
+  | .sigmoid => "lf_sigmoid(x)"
+  | .tanh => "tanh(x)"
+  | .sqrt => "sqrt(x)"
+  | .square => "(x * x)"
+  | .gelu => "lf_gelu(x)"
+  | .silu => "(x * lf_sigmoid(x))"
+  | .abs => "fabs(x)"
+
+/-- `u'` at input `x` with output `y` (`Unary.d`). -/
+def udExpr : Unary → String
+  | .neg => "(-1.0f)"
+  | .exp => "y"
+  | .log => "(1.0f / x)"
+  | .relu => "(0.0f < x ? 1.0f : 0.0f)"
+  | .sigmoid => "(y * (1.0f - y))"
+  | .tanh => "(1.0f - y * y)"
+  | .sqrt => "(0.5f / y)"
+  | .square => "(2.0f * x)"
+  | .gelu => "lf_gelu_d(x)"
+  | .silu => "lf_silu_d(x)"
+  | .abs => "(x < 0.0f ? -1.0f : (0.0f < x ? 1.0f : 0.0f))"
+
+def prelude : String := "#include <metal_stdlib>
+using namespace metal;
+static inline float lf_sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
+static inline float lf_gelu(float x) {
+  return 0.5f * x * (1.0f + tanh(0.7978845608028654f * (x + 0.044715f * x * x * x)));
+}
+static inline float lf_gelu_d(float x) {
+  float t = tanh(0.7978845608028654f * (x + 0.044715f * x * x * x));
+  return 0.5f * (1.0f + t) + 0.5f * x * (1.0f - t * t) * 0.7978845608028654f * (1.0f + 3.0f * 0.044715f * x * x);
+}
+static inline float lf_silu_d(float x) { float s = lf_sigmoid(x); return s + x * s * (1.0f - s); }
+"
+
+/-- A program-scope index table. -/
+def table (name : String) (ix : Array Nat) : String :=
+  let xs := if ix.isEmpty then #["0u"] else ix.map u
+  s!"constant uint {name}[{xs.size}] = {lb}" ++ Mlir.joinA ", " xs ++ "};"
+
+/-- The program-scope lines and the body of the kernel of node `i` (`o` is its buffer, `a0`, `a1`,
+`a2` its arguments', `gid` the element). -/
+def kernelBody (nd : Node) (sx sy : Shape) (i : Nat) : List String × List String :=
+  let s := nd.shape
+  let tb := s!"ix{i}"
+  match nd.op with
+  | .leaf => ([], [])
+  | .const => ([], [])
+  | .add => ([], ["o[gid] = a0[gid] + a1[gid];"])
+  | .sub => ([], ["o[gid] = a0[gid] - a1[gid];"])
+  | .mul => ([], ["o[gid] = a0[gid] * a1[gid];"])
+  | .div => ([], ["o[gid] = a0[gid] / a1[gid];"])
+  | .scale c => ([], [s!"o[gid] = {flit c} * a0[gid];"])
+  | .addScalar c => ([], [s!"o[gid] = a0[gid] + {flit c};"])
+  | .unary f => ([], ["float x = a0[gid];", s!"o[gid] = {ufExpr f};"])
+  | .unaryBack f => ([], ["float x = a0[gid];", "float y = a1[gid];", s!"o[gid] = a2[gid] * {udExpr f};"])
+  | .broadcast =>
+    let off := s.length - sx.length
+    let es := (List.range sx.length).map (fun j => if sx.getD j 0 == 1 then "0u" else s!"i{j + off}")
+    ([], idxLines s ++ [s!"o[gid] = a0[{flatOf sx es}];"])
+  | .sumTo =>
+    -- the node's shape `s` broadcasts to the argument's `sx`: loop over the axes that were spread
+    let off := sx.length - s.length
+    let free := fun (t : Nat) => decide (t < off) || s.getD (t - off) 0 == 1
+    let ls := ((List.range sx.length).filter free).map (fun t => (s!"l{t}", sx.getD t 0))
+    let es := (List.range sx.length).map (fun t => if free t then s!"l{t}" else s!"i{t - off}")
+    ([], idxLines s ++ ["float acc = 0.0f;"] ++ loops ls [s!"acc += a0[{flatOf sx es}];"] ++ ["o[gid] = acc;"])
+  | .matmul =>
+    let k := dm sx 1
+    let n := dm s 1
+    ([], [s!"uint r = gid / {u n}, c = gid % {u n};", "float acc = 0.0f;"] ++
+      loops [("p", k)] [s!"acc += a0[r * {u k} + p] * a1[p * {u n} + c];"] ++ ["o[gid] = acc;"])
+  | .transpose =>
+    let m := dm sx 0
+    let n := dm sx 1
+    ([], [s!"o[gid] = a0[(gid % {u m}) * {u n} + gid / {u m}];"])
+  | .permute p =>
+    let st := Shape.strides sx
+    let ts := (List.range p.length).map (fun j => s!"i{j} * {u (st.getD (p.getD j 0) 0)}")
+    let e := if ts.isEmpty then "0u" else " + ".intercalate ts
+    ([], idxLines s ++ [s!"o[gid] = a0[{e}];"])
+  | .reshape => ([], ["o[gid] = a0[gid];"])
+  | .sumAxis k =>
+    let (_, d, n) := Tensor.split3 sx k
+    ([], [s!"uint a = gid / {u n}, b = gid % {u n};", "float acc = 0.0f;"] ++
+      loops [("j", d)] [s!"acc += a0[(a * {u d} + j) * {u n} + b];"] ++ ["o[gid] = acc;"])
+  | .maxAxis k =>
+    let (_, d, n) := Tensor.split3 sx k
+    ([], [s!"uint a = gid / {u n}, b = gid % {u n};", "float m = -INFINITY;"] ++
+      loops [("j", d)] [s!"m = max(m, a0[(a * {u d} + j) * {u n} + b]);"] ++ ["o[gid] = m;"])
+  | .softmax =>
+    let dl := Tensor.lastDim s
+    ([], [s!"uint base = (gid / {u dl}) * {u dl};", "float m = -INFINITY;"] ++
+      loops [("j", dl)] ["m = max(m, a0[base + j]);"] ++ ["float z = 0.0f;"] ++
+      loops [("j", dl)] ["z += exp(a0[base + j] - m);"] ++ ["o[gid] = exp(a0[gid] - m) / z;"])
+  | .logSoftmax =>
+    let dl := Tensor.lastDim s
+    ([], [s!"uint base = (gid / {u dl}) * {u dl};", "float m = -INFINITY;"] ++
+      loops [("j", dl)] ["m = max(m, a0[base + j]);"] ++ ["float z = 0.0f;"] ++
+      loops [("j", dl)] ["z += exp(a0[base + j] - m);"] ++ ["o[gid] = a0[gid] - (m + log(z));"])
+  | .gatherRows ix =>
+    let n := dm sx 0
+    let d := dm sx 1
+    ([table tb ix], [s!"uint row = {tb}[gid / {u d}];",
+      s!"o[gid] = row < {u n} ? a0[row * {u d} + gid % {u d}] : 0.0f;"])
+  | .pick ix =>
+    let m := dm sx 0
+    let n := dm sx 1
+    ([table tb ix], [s!"uint p = gid * {u n} + {tb}[gid];", s!"o[gid] = p < {u (m * n)} ? a0[p] : 0.0f;"])
+  | .conv2d st pd =>
+    let c := dm sx 1
+    let h := dm sx 2
+    let w := dm sx 3
+    let kh := dm sy 2
+    let kw := dm sy 3
+    ([], idxLines s ++ ["float acc = 0.0f;"] ++
+      loops [("ch", c), ("uu", kh)]
+        ([s!"uint r = i2 * {u st} + uu;", s!"if (r < {u pd} || r >= {u (h + pd)}) continue;"] ++
+         loops [("vv", kw)]
+          [s!"uint q = i3 * {u st} + vv;", s!"if (q < {u pd} || q >= {u (w + pd)}) continue;",
+           s!"acc += a0[((i0 * {u c} + ch) * {u h} + (r - {u pd})) * {u w} + (q - {u pd})] * a1[((i1 * {u c} + ch) * {u kh} + uu) * {u kw} + vv];"]) ++
+      ["o[gid] = acc;"])
+  | .maxPool2d k =>
+    let h := dm sx 2
+    let w := dm sx 3
+    ([], idxLines s ++ ["uint bc = i0 * " ++ u (dm s 1) ++ " + i1;", "float m = -INFINITY;"] ++
+      loops [("t", k * k)] [s!"m = max(m, a0[(bc * {u h} + i2 * {u k} + t / {u k}) * {u w} + i3 * {u k} + t % {u k}]);"] ++
+      ["o[gid] = m;"])
+  | .avgPool2d k =>
+    let h := dm sx 2
+    let w := dm sx 3
+    ([], idxLines s ++ ["uint bc = i0 * " ++ u (dm s 1) ++ " + i1;", "float acc = 0.0f;"] ++
+      loops [("t", k * k)] [s!"acc += a0[(bc * {u h} + i2 * {u k} + t / {u k}) * {u w} + i3 * {u k} + t % {u k}];"] ++
+      [s!"o[gid] = acc / {flit (k * k).toFloat};"])
+  | .maxAxisBack k =>
+    -- [x, y, g]: g to the first maximum of x along axis k
+    let (_, d, n) := Tensor.split3 s k
+    ([], [s!"uint a = gid / {u (d * n)}, j = (gid / {u n}) % {u d}, b = gid % {u n};",
+      "float best = -INFINITY;", "uint jb = 0u;"] ++
+      loops [("t", d)] [s!"float v = a0[(a * {u d} + t) * {u n} + b];", s!"if (best < v) {lb} best = v; jb = t; }"] ++
+      [s!"o[gid] = j == jb ? a2[a * {u n} + b] : 0.0f;"])
+  | .scatterRows ix =>
+    let k := ix.size
+    let d := dm s 1
+    ([table tb ix], [s!"uint r = gid / {u d}, c = gid % {u d};", "float acc = 0.0f;"] ++
+      loops [("j", k)] [s!"if ({tb}[j] == r) acc += a0[j * {u d} + c];"] ++ ["o[gid] = acc;"])
+  | .unpick ix =>
+    let n := dm s 1
+    ([table tb ix], [s!"uint r = gid / {u n}, c = gid % {u n};", s!"o[gid] = {tb}[r] == c ? a0[r] : 0.0f;"])
+  | .conv2dBackInput st pd =>
+    -- [g, w] ↦ dx[b, ch, y, x] = Σ g[b, f, i, j] w[f, ch, u, v] over i st + u = y + pd, j st + v = x + pd
+    let c := dm s 1
+    let o := dm sy 0
+    let kh := dm sy 2
+    let kw := dm sy 3
+    let oh := dm sx 2
+    let ow := dm sx 3
+    ([], idxLines s ++ ["float acc = 0.0f;"] ++
+      loops [("f", o), ("uu", kh)]
+        ([s!"int ry = int(i2) + {pd} - int(uu);", s!"if (ry < 0 || ry % {st} != 0 || ry / {st} >= {oh}) continue;",
+          s!"uint ii = uint(ry / {st});"] ++
+         loops [("vv", kw)]
+          [s!"int rx = int(i3) + {pd} - int(vv);", s!"if (rx < 0 || rx % {st} != 0 || rx / {st} >= {ow}) continue;",
+           s!"uint jj = uint(rx / {st});",
+           s!"acc += a0[((i0 * {u o} + f) * {u oh} + ii) * {u ow} + jj] * a1[((f * {u c} + i1) * {u kh} + uu) * {u kw} + vv];"]) ++
+      ["o[gid] = acc;"])
+  | .conv2dBackWeight st pd =>
+    -- [x, g] ↦ dw[f, ch, u, v] = Σ g[b, f, i, j] x[b, ch, i st + u - pd, j st + v - pd]
+    let n := dm sx 0
+    let c := dm sx 1
+    let h := dm sx 2
+    let w := dm sx 3
+    let o := dm s 0
+    let oh := Tensor.convOut h (dm s 2) st pd
+    let ow := Tensor.convOut w (dm s 3) st pd
+    ([], idxLines s ++ ["float acc = 0.0f;"] ++
+      loops [("b", n), ("ii", oh)]
+        ([s!"uint r = ii * {u st} + i2;", s!"if (r < {u pd} || r >= {u (h + pd)}) continue;"] ++
+         loops [("jj", ow)]
+          [s!"uint q = jj * {u st} + i3;", s!"if (q < {u pd} || q >= {u (w + pd)}) continue;",
+           s!"acc += a1[((b * {u o} + i0) * {u oh} + ii) * {u ow} + jj] * a0[((b * {u c} + i1) * {u h} + (r - {u pd})) * {u w} + (q - {u pd})];"]) ++
+      ["o[gid] = acc;"])
+  | .maxPoolBack k =>
+    -- [x, y, g]: each window's g to its first maximum
+    let h := dm s 2
+    let w := dm s 3
+    let oh := h / k
+    let ow := w / k
+    ([], idxLines s ++
+      [s!"uint bc = i0 * {u (dm s 1)} + i1, wi = i2 / {u k}, wj = i3 / {u k};",
+       s!"if (wi >= {u oh} || wj >= {u ow}) {lb} o[gid] = 0.0f; return; }",
+       "float best = -INFINITY;", "uint bp = 0u;"] ++
+      loops [("t", k * k)]
+        [s!"uint p = (bc * {u h} + wi * {u k} + t / {u k}) * {u w} + wj * {u k} + t % {u k};",
+         s!"if (best < a0[p]) {lb} best = a0[p]; bp = p; }"] ++
+      [s!"o[gid] = bp == gid ? a2[(bc * {u oh} + wi) * {u ow} + wj] : 0.0f;"])
+  | .avgPoolBack k =>
+    let h := dm s 2
+    let w := dm s 3
+    let oh := h / k
+    let ow := w / k
+    ([], idxLines s ++
+      [s!"uint bc = i0 * {u (dm s 1)} + i1, wi = i2 / {u k}, wj = i3 / {u k};",
+       s!"o[gid] = (wi < {u oh} && wj < {u ow}) ? a0[(bc * {u oh} + wi) * {u ow} + wj] / {flit (k * k).toFloat} : 0.0f;"])
+
+/-- Whether node `nd` is data (a leaf or a constant) rather than a kernel. -/
+def isData (nd : Node) : Bool := match nd.op with
+  | .leaf => true
+  | .const => true
+  | _ => false
+
+/-- The kernel of node `i` as MSL text (empty for data and for empty nodes). -/
+def kernelText (tp : Tape) (i : Nat) : String :=
+  let nd := tp.nodes.getD i default
+  let shape := fun (k : Nat) => (tp.nodes.getD (nd.args.getD k 0) default).shape
+  let n := nd.shape.numel
+  if isData nd || n == 0 then "" else
+  let (globals, body) := kernelBody nd (shape 0) (shape 1) i
+  let params := ["device float* o [[buffer(0)]]"] ++
+    (List.range nd.args.length).map (fun k => s!"device const float* a{k} [[buffer({k + 1})]]") ++
+    ["uint gid [[thread_position_in_grid]]"]
+  let lines := globals ++ [s!"kernel void n{i}(" ++ ", ".intercalate params ++ s!") {lb}",
+    s!"  if (gid >= {u n}) return;"] ++ body.map (fun l => "  " ++ l) ++ ["}", ""]
+  Mlir.joinA "\n" lines.toArray
+
+/-- What the host runs: the MSL source, the plan and the data (the leaves' and constants' values as
+little-endian `f64`s; see `runtime/metal/leeai_metal.m`). -/
+structure Program where
+  src : String
+  plan : String
+  data : Array UInt8
+
+/-- `x` appended as the 8 bytes of a little-endian `f64` (written as a chain of `let`s so every `push`
+is in place). -/
+def pushF64 (acc : Array UInt8) (x : Float) : Array UInt8 :=
+  let b := x.toBits
+  let lo := b % 4294967296
+  let hi := b / 4294967296
+  let a1 := acc.push (UInt8.ofNat (lo % 256))
+  let a2 := a1.push (UInt8.ofNat (lo / 256 % 256))
+  let a3 := a2.push (UInt8.ofNat (lo / 65536 % 256))
+  let a4 := a3.push (UInt8.ofNat (lo / 16777216))
+  let a5 := a4.push (UInt8.ofNat (hi % 256))
+  let a6 := a5.push (UInt8.ofNat (hi / 256 % 256))
+  let a7 := a6.push (UInt8.ofNat (hi / 65536 % 256))
+  a7.push (UInt8.ofNat (hi / 16777216))
+
+/-- The program computing nodes `outs` of the tape on the GPU. Every node up to the last output gets a
+buffer; leaves and constants are filled from the tape's values (zeros if it recorded none). -/
+def emit (tp : Tape) (outs : List Nat) : Program :=
+  let last := outs.foldl Nat.max 0
+  let ids := List.range (last + 1)
+  let src := Mlir.joinA "\n" (#[prelude] ++ (ids.map (kernelText tp)).toArray)
+  let planLine := fun (i : Nat) =>
+    let nd := tp.nodes.getD i default
+    let n := nd.shape.numel
+    if isData nd then [s!"B {i} {n}", s!"D {i}"]
+    else if n == 0 then [s!"B {i} 0"]
+    else [s!"B {i} {n}", s!"K n{i} {n} {i} " ++ " ".intercalate (nd.args.map toString)]
+  let plan := Mlir.joinA "\n" ((ids.foldl (fun (acc : List String) i => acc ++ planLine i) []) ++ outs.map (fun o => s!"O {o}")).toArray ++ "\n"
+  let data := ids.foldl (fun (acc : Array UInt8) i =>
+    let nd := tp.nodes.getD i default
+    if isData nd then
+      let v := tp.vals.getD i Array.empty
+      (List.range nd.shape.numel).foldl (fun (a : Array UInt8) k => pushF64 a (v.getD k 0.0)) acc
+    else acc) Array.empty
+  ⟨src, plan, data⟩
+
+/-- The host program (`runtime/metal/leeai_metal.m` under `LEEAI_HOME`, default the current directory),
+built with the system clang into `build/` when missing or older than its source. -/
+def runner : IO String := do
+  let home := (← IO.getEnv "LEEAI_HOME").getD "."
+  let src := home ++ "/runtime/metal/leeai_metal.m"
+  let out := home ++ "/build/leeai_metal"
+  let script := s!"mkdir -p {home}/build && ( [ {out} -nt {src} ] || /usr/bin/clang -O2 -fobjc-arc -isysroot \"$(xcrun --show-sdk-path)\" -framework Metal -framework Foundation {src} -o {out} ) && cd {home}/build && pwd"
+  let dir ← runCmd "sh" ["-c", script]
+  return dir.trim ++ "/leeai_metal"
+
+def writeOrDie (path text : String) : IO Unit := do
+  match ← IO.FS.writeFile path text with
+  | .ok _ => pure ()
+  | .error e => die (toString e)
+
+/-- Compute nodes `outs` of the tape on the GPU, running the command buffer `repeat` times; the values
+and the host's timing line (`metal compile_ms … first_ms … avg_ms … kernels …`). `base` names the files
+written (`base.metal`, `base.plan`, `base.data`). -/
+def runStats (tp : Tape) (outs : List Nat) (base : String) (repeat : Nat) : IO (List (Array Float) × String) := do
+  let exe ← runner
+  let p := emit tp outs
+  writeOrDie (base ++ ".metal") p.src
+  writeOrDie (base ++ ".plan") p.plan
+  writeBytes (base ++ ".data") p.data
+  let args := [base ++ ".metal", base ++ ".plan", base ++ ".data", toString repeat]
+  let res ← IO.Process.output { cmd := exe, args := args, stdin := "", cwd := none }
+  let (out, stats) ← match res with
+    | .ok o =>
+      if o.exitCode != 0 then do
+        die s!"{exe}: {o.stderr}"
+        pure ("", "")
+      else pure (o.stdout, o.stderr.trim)
+    | .error e => do
+      die s!"{exe}: {toString e}"
+      pure ("", "")
+  let flat := (out.lines.filter (fun l => !l.trim.isEmpty)).toArray.map (fun l => Float.ofBits (Mlir.bitsOf l.trim))
+  let shape := fun (i : Nat) => (tp.nodes.getD i default).shape
+  let r := outs.foldl (fun (acc : List (Array Float) × Nat) i =>
+    let n := (shape i).numel
+    (acc.1 ++ [flat.extract acc.2 (acc.2 + n)], acc.2 + n)) ([], 0)
+  return (r.1, stats)
+
+/-- Compute nodes `outs` of the tape on the GPU (in `f32`). -/
+def run (tp : Tape) (outs : List Nat) (base : String) : IO (List (Array Float)) := do
+  let (r, _) ← runStats tp outs base 1
+  return r
+
+/-- The largest difference between the GPU's and the interpreter's values of the nodes `outs`,
+relative to `max 1 |interpreter|`. -/
+def maxDiff (tp : Tape) (outs : List Nat) (base : String) : IO Float := do
+  let rs ← run tp outs base
+  let ds := (outs.zip rs).map (fun (p : Nat × Array Float) =>
+    let ref := tp.vals.getD p.1 Array.empty
+    if ref.size != p.2.size then Float.inf else
+    (ref.zipWith p.2 (fun a b =>
+      let e := Float.abs (a - b) / Float.max 1.0 (Float.abs a)
+      if e.isNaN && !a.isNaN then Float.inf else e)).foldl Float.max 0.0)
+  return ds.foldl Float.max 0.0
+
+end Metal
+
+end Leeai
