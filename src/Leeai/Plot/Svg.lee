@@ -1,8 +1,51 @@
-/-! SVG building blocks. -/
+/-! SVG and text building blocks for `Leeai.Plot`: linear string joining, XML and JSON escaping, screen
+coordinates. -/
+import Leeai.RStat.Format
+
 namespace Leeai.Plot
 
 /-- An SVG document of the given size around `body`. -/
 def svgDoc (w h : Nat) (body : String) : String :=
   s!"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">" ++ body ++ "</svg>"
+
+/-- `xs` concatenated in linear time (the accumulator is the only reference, so `++` appends in place;
+no long `List Char`, whose freeing overflows the runtime's stack). -/
+def concatS (xs : Array String) : String := xs.foldl (fun (acc : String) x => acc ++ x) ""
+
+/-- `xs` joined by `sep` (linear). -/
+def joinS (sep : String) (xs : Array String) : String :=
+  (xs.foldl (fun (acc : String × Bool) x => (if acc.2 then acc.1 ++ sep ++ x else acc.1 ++ x, true)) ("", false)).1
+
+/-- XML escaping of `& < > "`. -/
+def escapeXml (s : String) : String :=
+  if s.toList.any (fun c => c == '&' || c == '<' || c == '>' || c == '"') then
+    String.mk (s.toList.flatMap (fun c => match c with
+      | '&' => "&amp;".toList
+      | '<' => "&lt;".toList
+      | '>' => "&gt;".toList
+      | '"' => "&quot;".toList
+      | _ => [c]))
+  else s
+
+/-- A JSON string literal (also safe inside `<script>`: `<` is escaped). -/
+def jsonStr (s : String) : String :=
+  let body := String.mk (s.toList.flatMap (fun c =>
+    if c == '"' then ['\\', '"']
+    else if c == '\\' then ['\\', '\\']
+    else if c == '\n' then ['\\', 'n']
+    else if c == '<' then "\\u003c".toList
+    else if c.toNat < 32 then [' ']
+    else [c]))
+  "\"" ++ body ++ "\""
+
+/-- A JSON number (`null` for NaN and infinities). -/
+def jsonNum (x : Float) : String :=
+  if x.isNaN || x.isInf then "null" else toString x
+
+/-- A screen coordinate: two decimals. -/
+def fx (x : Float) : String := RStat.fmtFixed x 2
+
+/-- `name="value"` with the value escaped, after a space. -/
+def attr (name value : String) : String := " " ++ name ++ "=\"" ++ escapeXml value ++ "\""
 
 end Leeai.Plot

@@ -1,0 +1,72 @@
+-- R's base graphics in Lee: six panels (scatter with a fitted line and a legend, a histogram with Sturges
+-- breaks, curves, boxplots, a barplot, a type "b" plot) on a 2 × 3 page, written as build/plot_demo.svg and
+-- as an interactive page build/plot_demo.html (hover shows values, wheel / drag zooms, double-click resets).
+-- With LEEAI_PLOT_SERVE=1 it then serves the page with showPlots (Std.Http) at http://127.0.0.1:8080/ and
+-- opens the browser; LEEAI_PLOT_SERVE=once answers one request without opening a browser.
+-- The data come from leeai's seeded generator (set.seed(1)-like, not R's stream).
+-- expect: hist breaks -3 -2.5 -2 -1.5 -1 -0.5 0 0.5 1 1.5 2 2.5
+-- expect: hist counts 1 1 7 21 33 47 37 28 15 7 3
+-- expect: fit y = 2.0413 + 0.4963 x
+-- expect: boxplot.stats g1 -1.8239 -0.5518 0.0233 0.7386 2.4380 | out 0
+-- expect: svg panels 6, circles 201, rects 49
+-- expect: html panels 6
+-- expect: wrote build/plot_demo.svg build/plot_demo.html
+import Leeai.Plot
+import Leeai.RStat.Dist
+open Leeai
+open Leeai.RStat
+open Leeai.Plot
+
+def count (s pat : String) : Nat := (s.splitOn pat).length - 1
+
+def nums (xs : Array Float) : String := " ".intercalate (xs.toList.map (fun v => fmtNum v 6))
+
+def f4 (x : Float) : String := fmtFixed x 4
+
+def main : IO Unit := do
+  let g := setSeed 1
+  let (x, g) := rnorm 200 {} g
+  let (e, g) := rnorm 200 { sd := 0.3 } g
+  let y := (Array.range x.size).map (fun i => 2.0 + 0.5 * x.getD i 0.0 + e.getD i 0.0)
+  -- least squares, as R's coef(lm(y ~ x))
+  let b := cov x y / var x
+  let a := mean y - b * mean x
+  let scatter := plot x y { main := "Scatter and lm fit", col := "#2297E6", pch := 16, cex := 0.7 }
+  let scatter := abline scatter { coef := some (a, b), col := "#DF536B", lwd := 2.0 }
+  let scatter := legend scatter "topleft" { legend := #["data", "lm fit"], col := #["#2297E6", "#DF536B"],
+    pch := #[16], lty := #[0, 1], lwd := #[1.0, 2.0] }
+  let h := histStats x {}
+  let histP := hist x { main := "Histogram of x" }
+  let curves := curve (fun t => Float.sin t) 0.0 (2.0 * Float.pi) { main := "sin and cos", ylab := "y" }
+  let curves := lines curves (seqLen 0.0 (2.0 * Float.pi) 101) ((seqLen 0.0 (2.0 * Float.pi) 101).map Float.cos)
+    { col := "#DF536B", lty := 2 }
+  let curves := abline curves { h := #[0.0], col := "gray", lty := 3 }
+  let curves := legend curves "bottomleft" { legend := #["sin", "cos"], col := #["black", "#DF536B"], lty := #[1, 2] }
+  let (g2, g) := rnorm 50 { mean := 1.0, sd := 1.5 } g
+  let (g3, _) := rnorm 50 { mean := -0.5, sd := 0.5 } g
+  let g1 := x.extract 0 50
+  let box := boxplot #[g1, g2, g3] { names := #["g1", "g2", "g3"], col := "#61D04F", main := "Boxplots" }
+  let bar := barplot #[3.0, 7.0, 4.0, 9.0, 5.0] { namesArg := #["A", "B", "C", "D", "E"], main := "Barplot",
+    col := "#F5C710" }
+  let idx := (Array.range 12).map (fun i => (i + 1).toFloat)
+  let walk := plot idx (idx.map (fun t => Float.sqrt t * Float.sin t)) { type := "b", main := "type = \"b\"", pch := 0 }
+  let panels := #[scatter, histP, curves, box, bar, walk]
+  let par : ParOpts := { mfrow := (2, 3), title := "Leeai.Plot demo" }
+  IO.println ("hist breaks " ++ nums h.breaks)
+  IO.println ("hist counts " ++ " ".intercalate (h.counts.toList.map toString))
+  IO.println ("fit y = " ++ f4 a ++ " + " ++ f4 b ++ " x")
+  let bs := boxplotStats g1 1.5
+  IO.println ("boxplot.stats g1 " ++ " ".intercalate (bs.stats.toList.map f4) ++ " | out " ++ toString bs.out.size)
+  let svg := figureSvg panels par
+  IO.println ("svg panels " ++ toString (count svg "<svg x=") ++ ", circles " ++ toString (count svg "<circle")
+    ++ ", rects " ++ toString (count svg "<rect"))
+  let _ ← IO.FS.createDirAll "build"
+  saveSvg "build/plot_demo.svg" panels par
+  let page := htmlPage panels par
+  IO.writeFile "build/plot_demo.html" page
+  IO.println ("html panels " ++ toString (count page "LeePlot.init("))
+  IO.println "wrote build/plot_demo.svg build/plot_demo.html"
+  match ← IO.getEnv "LEEAI_PLOT_SERVE" with
+  | some "1" => showPlots panels { mfrow := (2, 3), title := "Leeai.Plot demo" }
+  | some "once" => showPlots panels { mfrow := (2, 3), title := "Leeai.Plot demo", count := some 1, openBrowser := false }
+  | _ => pure ()

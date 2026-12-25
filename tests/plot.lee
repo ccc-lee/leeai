@@ -1,0 +1,56 @@
+-- plot: R's pretty breaks, hist counts (Sturges breaks, right-closed cells), boxplot.stats, and the SVG /
+-- HTML structure. Expected values: pretty(1:15), pretty(1:20), pretty(1:20, n = 2), pretty(1:20, n = 10)
+-- and pretty(c(0, 1)) are the outputs listed in R's ?pretty examples; the other numbers are worked out by
+-- hand from R's algorithms (R_pretty in src/appl/pretty.c, hist.default, boxplot.stats/fivenum) and the
+-- 640x480 panel layout (margins 64, 24, 56, 64).
+-- expect: pretty 0 2 4 6 8 10 12 14 16 | 0 5 10 15 20 | 0 10 20 | 0 2 4 6 8 10 12 14 16 18 20
+-- expect: pretty01 0 0.2 0.4 0.6 0.8 1 | -5 0 5 10 15
+-- expect: ticks 0 2 4 6 8 10 | 0 2 4 6 8 10
+-- expect: sturges 1 3 5 11 11 12
+-- expect: hist 0 2 4 6 8 10 | 3 5 1 0 1 | 0.15 0.25 0.05 0 0.05
+-- expect: hist2 0.5 1 1.5 2 2.5 | 1 1 0 1
+-- expect: box 1 3 5.5 8 9 | 30 | 2 4 5 6.5 8 | 0
+-- expect: scatter 3 true true
+-- expect: histsvg 7 5
+-- expect: figure true 3 true
+-- expect: html 2 true true
+import Leeai.Plot
+open Leeai
+open Leeai.Plot
+
+def nums (xs : Array Float) : String := " ".intercalate (xs.toList.map (fun v => RStat.fmtNum v 6))
+
+def count (s pat : String) : Nat := (s.splitOn pat).length - 1
+
+def seqN (a b : Nat) : Array Float := (Array.range (b + 1 - a)).map (fun i => (a + i).toFloat)
+
+def main : IO Unit := do
+  let s20 := seqN 1 20
+  IO.println ("pretty " ++ nums (pretty (seqN 1 15) 5) ++ " | " ++ nums (pretty s20 5) ++ " | "
+    ++ nums (pretty s20 2) ++ " | " ++ nums (pretty s20 10))
+  IO.println ("pretty01 " ++ nums (pretty #[0.0, 1.0] 5) ++ " | " ++ nums (pretty #[-3.7, 12.2] 5))
+  let p := plot #[0.0, 5.0, 10.0] #[0.0, 5.0, 10.0] {}
+  let f := plotFrame p 640.0 480.0
+  IO.println ("ticks " ++ " ".intercalate ((xTicksOf p f).toList.map (·.2)) ++ " | "
+    ++ " ".intercalate ((yTicksOf p f).toList.map (·.2)))
+  IO.println ("sturges " ++ " ".intercalate ([1, 3, 10, 1000, 1024, 1025].map (fun n => toString (nclassSturges n))))
+  let h := histStats #[1.0, 2.0, 2.0, 3.0, 3.0, 3.0, 4.0, 4.0, 5.0, 10.0] {}
+  IO.println ("hist " ++ nums h.breaks ++ " | " ++ " ".intercalate (h.counts.toList.map toString) ++ " | " ++ nums h.density)
+  let h2 := histStats #[0.5, 1.5, 2.5] {}
+  IO.println ("hist2 " ++ nums h2.breaks ++ " | " ++ " ".intercalate (h2.counts.toList.map toString))
+  let b1 := boxplotStats ((seqN 1 9).push 30.0) 1.5
+  let b2 := boxplotStats #[2.0, 4.0, 4.0, 5.0, 6.0, 7.0, 8.0] 1.5
+  IO.println ("box " ++ nums b1.stats ++ " | " ++ nums b1.out ++ " | " ++ nums b2.stats ++ " | " ++ toString b2.out.size)
+  let svg := renderSvg p
+  IO.println ("scatter " ++ toString (count svg "<circle") ++ " "
+    ++ toString ("<circle cx=\"340.00\" cy=\"236.00\"".isInfixOf svg) ++ " "
+    ++ toString ("<circle cx=\"84.44\" cy=\"402.67\"".isInfixOf svg))
+  let hs := renderSvg (hist #[1.0, 2.0, 2.0, 3.0, 3.0, 3.0, 4.0, 4.0, 5.0, 10.0] {})
+  IO.println ("histsvg " ++ toString (count hs "<rect") ++ " " ++ toString (count hs "lightgray"))
+  let fig := figureSvg #[p, hist #[1.0, 2.0] {}] { mfrow := (1, 2) }
+  IO.println ("figure " ++ toString (fig.startsWith "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"480\"")
+    ++ " " ++ toString (count fig "<svg") ++ " " ++ toString ("<svg x=\"640\" y=\"0\"".isInfixOf fig))
+  let page := htmlPage #[p, legend p "topleft" { legend := #["a"], lty := #[1] }] {}
+  IO.println ("html " ++ toString (count page "LeePlot.init(") ++ " "
+    ++ toString ("\"view\":[-0.4,10.4,-0.4,10.4]".isInfixOf page) ++ " "
+    ++ toString ("\"items\":[{\"label\":\"a\",\"kind\":\"l\"".isInfixOf page))

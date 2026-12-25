@@ -1,3 +1,17 @@
-/-! leeai.plot: plots as SVG and interactive HTML, with R's base-graphics API (after leanai's `sci/rplot`):
-`plot`, `lines`, `points`, `abline`, `hist`, `barplot`, `boxplot`. -/
+/-! leeai.plot: plots as SVG and interactive HTML with R's base-graphics API (after leanai's `sci/rplot`).
+A `Plot` is R's current plot as a value: `plot x y {…}` starts one, `lines`, `points`, `abline`, `text`,
+`segments`, `arrows`, `polygon`, `rect`, `legend`, `title` add to it; `hist`, `barplot`, `boxplot`, `curve`
+make whole plots (`histStats`, `boxplotStats` are R's `hist(plot = FALSE)` and `boxplot.stats`). R's
+optional arguments are the fields of a trailing options structure (`{ main := "x", col := "red" }`, `{}`
+for R's defaults). Axes use R's `pretty` breaks (`prettyRange`, `pretty`) inside limits extended by 4 %.
+
+- `Core`: the model (`Plot`, `Prim`, `Pch`, `LegendItem`), `pretty`, palettes (`rainbow`, `heatColors`, …);
+- `Graphics`: the R functions; `Render`: SVG (`renderSvg`, `figureSvg` and `saveSvg` with `par(mfrow)`-like
+  `ParOpts`); `Html`: an interactive page (`htmlPage`, `saveHtml`: hover values, zoom, pan);
+- `Show`: `showPlots` serves the page through `Std.Http`. -/
 import Leeai.Plot.Svg
+import Leeai.Plot.Core
+import Leeai.Plot.Graphics
+import Leeai.Plot.Render
+import Leeai.Plot.Html
+import Leeai.Plot.Show

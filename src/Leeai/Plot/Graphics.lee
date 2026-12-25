@@ -1,0 +1,396 @@
+/-! R's base-graphics functions as values: `plot` makes a `Plot` (R's current plot), and `lines`, `points`,
+`abline`, `text`, `segments`, `polygon`, `legend`, `title` add to it; `hist`, `barplot`, `boxplot` and
+`curve` make whole plots. R's optional arguments are the fields of a trailing options structure
+(`plot x y { main := "x", col := "red" }`, `{}` takes R's defaults); dotted names become camelCase. -/
+import Leeai.Plot.Core
+import Leeai.RStat.Descriptive
+
+namespace Leeai.Plot
+
+/-! ## plot, lines, points -/
+
+/-- Options of `plot` (R's `plot(x, y, type, main, xlab, ylab, col, pch, cex, lty, lwd, xlim, ylim, axes,
+frame.plot, xaxs, yaxs)`). `type`: "p" points, "l" lines, "b" both, "o" overplotted, "h" vertical lines
+to 0, "s" steps, "n" nothing. -/
+structure PlotOpts where
+  type : String := "p"
+  main : String := ""
+  xlab : String := "x"
+  ylab : String := "y"
+  col : String := "black"
+  pch : Nat := 1
+  cex : Float := 1.0
+  lty : Nat := 1
+  lwd : Float := 1.0
+  xlim : Option (Float × Float) := none
+  ylim : Option (Float × Float) := none
+  axes : Bool := true
+  framePlot : Bool := true
+  xaxs : String := "r"
+  yaxs : String := "r"
+
+/-- Options of `lines` and `points` (R's `col`, `pch`, `cex`, `lty`, `lwd`, `type`). -/
+structure LinesOpts where
+  type : String := "l"
+  col : String := "black"
+  pch : Nat := 1
+  cex : Float := 1.0
+  lty : Nat := 1
+  lwd : Float := 1.0
+
+/-- The first `min |x| |y|` pairs. -/
+def pairsOf (x y : Array Float) : Array Float × Array Float :=
+  let n := Nat.min x.size y.size
+  (x.extract 0 n, y.extract 0 n)
+
+/-- Step coordinates (R's `type = "s"`: across, then up). -/
+def stepXY (x y : Array Float) : Array Float × Array Float :=
+  let idx := Array.range x.size
+  let xs := idx.foldl (fun (acc : Array Float) i =>
+    if i == 0 then acc.push (x.getD 0 0.0) else (acc.push (x.getD i 0.0)).push (x.getD i 0.0)) #[]
+  let ys := idx.foldl (fun (acc : Array Float) i =>
+    if i == 0 then acc.push (y.getD 0 0.0) else (acc.push (y.getD (i - 1) 0.0)).push (y.getD i 0.0)) #[]
+  (xs, ys)
+
+/-- The primitives that draw `(x, y)` with R's `type`. -/
+def typePrims (type : String) (x y : Array Float) (col : String) (pch : Nat) (cex : Float) (lty : Nat)
+    (lwd : Float) : Array Prim :=
+  let (xs, ys) := pairsOf x y
+  let pts : Array Prim := (Array.range xs.size).map (fun i =>
+    Prim.point (xs.getD i 0.0) (ys.getD i 0.0) col (pchOfNat pch) cex)
+  let line : Array Prim := #[Prim.polyline xs ys col lty lwd]
+  if type == "p" then pts
+  else if type == "l" then line
+  else if type == "b" || type == "o" then line ++ pts
+  else if type == "h" then (Array.range xs.size).map (fun i =>
+    Prim.seg (xs.getD i 0.0) 0.0 (xs.getD i 0.0) (ys.getD i 0.0) col lty lwd)
+  else if type == "s" then
+    let (sx, sy) := stepXY xs ys
+    #[Prim.polyline sx sy col lty lwd]
+  else #[]
+
+/-- The range of `xs` (finite values only; `(0, 1)` when there are none). -/
+def rangeOf (xs : Array Float) : Float × Float :=
+  extent (xs.filter (fun v => !(v.isNaN || v.isInf)))
+
+/-- R's `plot(x, y, …)`: a new plot whose limits are the range of the data (or `xlim`/`ylim`). -/
+def plot (x y : Array Float) (o : PlotOpts) : Plot :=
+  let (xs, ys) := pairsOf x y
+  let yr := rangeOf ys
+  let yr := if o.type == "h" then (fmin yr.1 0.0, fmax yr.2 0.0) else yr
+  { main := o.main, xlab := o.xlab, ylab := o.ylab,
+    prims := typePrims o.type xs ys o.col o.pch o.cex o.lty o.lwd,
+    xlim := some (o.xlim.getD (rangeOf xs)), ylim := some (o.ylim.getD yr),
+    axes := o.axes, frame := o.framePlot, xaxs := o.xaxs, yaxs := o.yaxs }
+
+/-- R's `plot(y)`: `y` against its index `1, 2, …, n` (x label "Index"). -/
+def plotIndex (y : Array Float) (o : PlotOpts) : Plot :=
+  plot ((Array.range y.size).map (fun i => (i + 1).toFloat)) y
+    { o with xlab := if o.xlab == "x" then "Index" else o.xlab }
+
+/-- R's `lines(x, y, …)` on the plot `p`. -/
+def lines (p : Plot) (x y : Array Float) (o : LinesOpts) : Plot :=
+  { p with prims := p.prims ++ typePrims o.type x y o.col o.pch o.cex o.lty o.lwd }
+
+/-- R's `points(x, y, …)` on the plot `p` (type "p" unless `o.type` says otherwise). -/
+def points (p : Plot) (x y : Array Float) (o : LinesOpts) : Plot :=
+  let t := if o.type == "l" then "p" else o.type
+  { p with prims := p.prims ++ typePrims t x y o.col o.pch o.cex o.lty o.lwd }
+
+/-- Options of `abline`: R's `abline(a, b, h, v, coef, col, lty, lwd)`; `coef := some (a, b)` is the line
+`y = a + b x`, `h` horizontal and `v` vertical lines. -/
+structure AblineOpts where
+  coef : Option (Float × Float) := none
+  h : Array Float := #[]
+  v : Array Float := #[]
+  col : String := "black"
+  lty : Nat := 1
+  lwd : Float := 1.0
+
+/-- R's `abline(…)`: straight lines across the plot region. -/
+def abline (p : Plot) (o : AblineOpts) : Plot :=
+  let ab : Array Prim := match o.coef with
+    | some (a, b) => #[Prim.abline a b o.col o.lty o.lwd]
+    | none => #[]
+  let hs := o.h.map (fun h => Prim.ablineH h o.col o.lty o.lwd)
+  let vs := o.v.map (fun v => Prim.ablineV v o.col o.lty o.lwd)
+  { p with prims := p.prims ++ ab ++ hs ++ vs }
+
+/-- Options of `text`, `segments`, `arrows`, `polygon`, `rect` (R's `col`, `border`, `lty`, `lwd`). -/
+structure DrawOpts where
+  col : String := "black"
+  border : String := "black"
+  lty : Nat := 1
+  lwd : Float := 1.0
+
+/-- R's `text(x, y, labels)`. -/
+def text (p : Plot) (x y : Array Float) (labels : Array String) (o : DrawOpts) : Plot :=
+  { p with prims := p.prims ++ (Array.range (Nat.min (Nat.min x.size y.size) labels.size)).map (fun i =>
+      Prim.text (x.getD i 0.0) (y.getD i 0.0) (labels.getD i "") o.col) }
+
+/-- R's `segments(x0, y0, x1, y1)`. -/
+def segments (p : Plot) (x0 y0 x1 y1 : Array Float) (o : DrawOpts) : Plot :=
+  let n := Nat.min (Nat.min x0.size y0.size) (Nat.min x1.size y1.size)
+  { p with prims := p.prims ++ (Array.range n).map (fun i =>
+      Prim.seg (x0.getD i 0.0) (y0.getD i 0.0) (x1.getD i 0.0) (y1.getD i 0.0) o.col o.lty o.lwd) }
+
+/-- R's `arrows(x0, y0, x1, y1)`. -/
+def arrows (p : Plot) (x0 y0 x1 y1 : Array Float) (o : DrawOpts) : Plot :=
+  let n := Nat.min (Nat.min x0.size y0.size) (Nat.min x1.size y1.size)
+  { p with prims := p.prims ++ (Array.range n).map (fun i =>
+      Prim.arrow (x0.getD i 0.0) (y0.getD i 0.0) (x1.getD i 0.0) (y1.getD i 0.0) o.col) }
+
+/-- R's `polygon(x, y, col, border)` (`col` is the fill; "none" for none). -/
+def polygon (p : Plot) (x y : Array Float) (o : DrawOpts) : Plot :=
+  { p with prims := p.prims.push (Prim.polygon x y o.col o.border) }
+
+/-- R's `rect(xleft, ybottom, xright, ytop, col, border)`. -/
+def rect (p : Plot) (x0 y0 x1 y1 : Float) (o : DrawOpts) : Plot :=
+  { p with prims := p.prims.push (Prim.rect x0 x1 y0 y1 o.col o.border) }
+
+/-- Options of `title` (empty strings leave the old titles). -/
+structure TitleOpts where
+  main : String := ""
+  xlab : String := ""
+  ylab : String := ""
+
+/-- R's `title(main, xlab, ylab)`. -/
+def title (p : Plot) (o : TitleOpts) : Plot :=
+  { p with main := if o.main == "" then p.main else o.main,
+           xlab := if o.xlab == "" then p.xlab else o.xlab,
+           ylab := if o.ylab == "" then p.ylab else o.ylab }
+
+/-- Options of `legend` (R's `legend(x, legend, col, lty, lwd, pch, title)`). An entry draws a line when
+`lty` has a nonzero entry for it, a point when `pch` has one; `col` and `lwd` are recycled. -/
+structure LegendOpts where
+  legend : Array String := #[]
+  col : Array String := #["black"]
+  lty : Array Nat := #[]
+  lwd : Array Float := #[1.0]
+  pch : Array Nat := #[]
+  title : String := ""
+
+/-- Element `i` of `xs`, recycled as R does (`d` when `xs` is empty). -/
+def recycle {α : Type} (xs : Array α) (i : Nat) (d : α) : α :=
+  if xs.size == 0 then d else xs.getD (i % xs.size) d
+
+/-- R's `legend(pos, …)`; `pos` is "topright" (also "topleft", "bottomright", "bottomleft", "top",
+"bottom", "left", "right", "center"). -/
+def legend (p : Plot) (pos : String) (o : LegendOpts) : Plot :=
+  let items := (Array.range o.legend.size).map (fun i =>
+    let hasL := i < o.lty.size && o.lty.getD i 1 != 0
+    let hasP := i < o.pch.size
+    let kind := if hasL && hasP then "b" else if hasP then "p" else "l"
+    ({ label := o.legend.getD i "", kind := kind, col := recycle o.col i "black",
+       pch := pchOfNat (o.pch.getD i 1), lty := o.lty.getD i 1, lwd := recycle o.lwd i 1.0 } : LegendItem))
+  { p with legends := p.legends.push (pos, items, o.title) }
+
+/-- Options of `curve` (R's `curve(expr, from, to, n, add, type, …)` without `add`: use `lines`). -/
+structure CurveOpts where
+  n : Nat := 101
+  type : String := "l"
+  main : String := ""
+  xlab : String := "x"
+  ylab : String := ""
+  col : String := "black"
+  lty : Nat := 1
+  lwd : Float := 1.0
+
+/-- `n` equally spaced points from `a` to `b` (R's `seq(a, b, length.out = n)`). -/
+def seqLen (a b : Float) (n : Nat) : Array Float :=
+  if n ≤ 1 then #[a] else (Array.range n).map (fun i => a + (b - a) * i.toFloat / (n - 1).toFloat)
+
+/-- R's `curve(f, from, to)`. -/
+def curve (f : Float → Float) (a b : Float) (o : CurveOpts) : Plot :=
+  let xs := seqLen a b o.n
+  plot xs (xs.map f) { type := o.type, main := o.main, xlab := o.xlab,
+    ylab := if o.ylab == "" then "f(x)" else o.ylab, col := o.col, lty := o.lty, lwd := o.lwd }
+
+/-! ## hist -/
+
+/-- `floor (log2 n)` for `n ≥ 1`, exactly. -/
+def ilog2 : Nat → Nat → Nat
+  | 0, _ => 0
+  | k + 1, n => if n < 2 then 0 else 1 + ilog2 k (n / 2)
+
+/-- R's `nclass.Sturges(x)`: `ceiling(log2(n) + 1)`, computed exactly on integers. -/
+def nclassSturges (n : Nat) : Nat :=
+  if n ≤ 1 then 1 else
+  let k := ilog2 64 n
+  if 2 ^ k == n then k + 1 else k + 2
+
+/-- R's `hist(x, plot = FALSE)`: breaks, counts, density, mids. -/
+structure Histogram where
+  breaks : Array Float
+  counts : Array Nat
+  density : Array Float
+  mids : Array Float
+deriving Inhabited
+
+/-- Options of `hist` (R's `hist(x, breaks, right, include.lowest, freq, main, xlab, ylab, col, border)`):
+`breaks` given explicitly, or `nclass` cells for `pretty` (default Sturges). -/
+structure HistOpts where
+  breaks : Array Float := #[]
+  nclass : Option Nat := none
+  right : Bool := true
+  includeLowest : Bool := true
+  freq : Bool := true
+  main : String := "Histogram of x"
+  xlab : String := "x"
+  ylab : String := ""
+  col : String := "lightgray"
+  border : String := "black"
+  xlim : Option (Float × Float) := none
+  ylim : Option (Float × Float) := none
+
+/-- The cell of `v` among the fuzzed breaks `fb`: the first `i` with `v ≤ fb[i+1]` (right-closed) or
+`v < fb[i+1]` (left-closed), `none` outside. -/
+def binOf (fb : Array Float) (right : Bool) (v : Float) : Option Nat :=
+  let nb := fb.size - 1
+  if fb.size < 2 then none
+  else if right && !(Float.lt (fb.getD 0 0.0) v && v ≤ fb.getD nb 0.0) then none
+  else if !right && !(fb.getD 0 0.0 ≤ v && Float.lt v (fb.getD nb 0.0)) then none
+  else (List.range nb).find? (fun i =>
+    if right then v ≤ fb.getD (i + 1) 0.0 else Float.lt v (fb.getD (i + 1) 0.0))
+
+/-- R's `hist.default` counting: breaks moved by `1e-7 · median(diff(breaks))` so values on a break fall
+on the closed side (the lowest break included with `include.lowest`). -/
+def histCounts (x : Array Float) (breaks : Array Float) (right includeLowest : Bool) : Array Nat :=
+  let nb := breaks.size - 1
+  let diffs := (Array.range nb).map (fun i => breaks.getD (i + 1) 0.0 - breaks.getD i 0.0)
+  let fuzz := 1e-7 * RStat.median diffs
+  let fb := (Array.range breaks.size).map (fun i =>
+    let b := breaks.getD i 0.0
+    if right then
+      (if i == 0 then (if includeLowest then b - fuzz else b + fuzz) else b + fuzz)
+    else
+      (if i == nb then (if includeLowest then b + fuzz else b - fuzz) else b - fuzz))
+  x.foldl (fun (acc : Array Nat) v =>
+    match binOf fb right v with
+    | some i => acc.set! i (acc.getD i 0 + 1)
+    | none => acc) (Array.mkArray nb 0)
+
+/-- R's `hist(x, plot = FALSE)` (`breaks = "Sturges"` unless `o.breaks`/`o.nclass` say otherwise). -/
+def histStats (x : Array Float) (o : HistOpts) : Histogram :=
+  let breaks :=
+    if o.breaks.size ≥ 2 then o.breaks
+    else
+      let (lo, hi) := rangeOf x
+      prettyRange lo hi (o.nclass.getD (nclassSturges x.size)) 1
+  let counts := histCounts x breaks o.right o.includeLowest
+  let n := x.size.toFloat
+  let nb := breaks.size - 1
+  let w := fun (i : Nat) => breaks.getD (i + 1) 0.0 - breaks.getD i 0.0
+  { breaks := breaks, counts := counts,
+    density := (Array.range nb).map (fun i => (counts.getD i 0).toFloat / (n * w i)),
+    mids := (Array.range nb).map (fun i => 0.5 * (breaks.getD i 0.0 + breaks.getD (i + 1) 0.0)) }
+
+/-- R's `hist(x)`: one bar per cell (counts, or densities with `freq := false`). -/
+def hist (x : Array Float) (o : HistOpts) : Plot :=
+  let h := histStats x o
+  let ys := if o.freq then h.counts.map (fun c => c.toFloat) else h.density
+  let nb := h.counts.size
+  let prims := (Array.range nb).map (fun i =>
+    Prim.rect (h.breaks.getD i 0.0) (h.breaks.getD (i + 1) 0.0) 0.0 (ys.getD i 0.0) o.col o.border)
+  let top := ys.foldl fmax 0.0
+  { main := o.main, xlab := o.xlab, ylab := if o.ylab == "" then (if o.freq then "Frequency" else "Density") else o.ylab,
+    prims := prims, frame := false,
+    xlim := some (o.xlim.getD (h.breaks.getD 0 0.0, h.breaks.getD nb 1.0)),
+    ylim := some (o.ylim.getD (0.0, top)) }
+
+/-! ## barplot -/
+
+/-- Options of `barplot` (R's `barplot(height, names.arg, width, space, col, border, main, xlab, ylab,
+ylim)`). -/
+structure BarplotOpts where
+  namesArg : Array String := #[]
+  width : Float := 1.0
+  space : Float := 0.2
+  col : String := "gray"
+  border : String := "black"
+  main : String := ""
+  xlab : String := ""
+  ylab : String := ""
+  ylim : Option (Float × Float) := none
+
+/-- R's `barplot(height)`: bar `i` spans `[space + i (width + space), …+ width]` (in units of `width`),
+names under the bar midpoints, no box. -/
+def barplot (height : Array Float) (o : BarplotOpts) : Plot :=
+  let k := height.size
+  let step := o.width * (1.0 + o.space)
+  let left := fun (i : Nat) => o.space * o.width + i.toFloat * step
+  let prims := (Array.range k).map (fun i =>
+    Prim.rect (left i) (left i + o.width) 0.0 (height.getD i 0.0) o.col o.border)
+  let ticks := if o.namesArg.size == 0 then #[] else
+    (Array.range k).map (fun i => (left i + o.width / 2.0, o.namesArg.getD i ""))
+  let lo := height.foldl fmin 0.0
+  let hi := height.foldl fmax 0.0
+  { main := o.main, xlab := o.xlab, ylab := o.ylab, prims := prims, frame := false,
+    xlim := some (o.space * o.width, k.toFloat * step), ylim := some (o.ylim.getD (lo, hi)),
+    xTicks := ticks, xLabelsOnly := true, xaxt := o.namesArg.size > 0 }
+
+/-! ## boxplot -/
+
+/-- R's `boxplot.stats(x, coef)`: `stats` (lower whisker, lower hinge, median, upper hinge, upper
+whisker), `n`, and the outliers `out` beyond `coef` times the hinge spread. -/
+structure BoxStats where
+  stats : Array Float
+  n : Nat
+  out : Array Float
+deriving Inhabited
+
+/-- R's `boxplot.stats(x, coef = 1.5)` (hinges from `fivenum`, as R). -/
+def boxplotStats (x : Array Float) (coef : Float) : BoxStats :=
+  let f := RStat.fivenum x
+  if f.size < 5 then { stats := #[], n := x.size, out := #[] } else
+  let h1 := f.getD 1 0.0
+  let h3 := f.getD 3 0.0
+  let iqr := h3 - h1
+  let isOut := fun (v : Float) => coef > 0.0 && (Float.lt v (h1 - coef * iqr) || Float.lt (h3 + coef * iqr) v)
+  let inside := x.filter (fun v => !isOut v)
+  let lo := if coef > 0.0 then inside.foldl fmin (inside.getD 0 h1) else f.getD 0 0.0
+  let hi := if coef > 0.0 then inside.foldl fmax (inside.getD 0 h3) else f.getD 4 0.0
+  { stats := #[lo, h1, f.getD 2 0.0, h3, hi], n := x.size, out := x.filter isOut }
+
+/-- Options of `boxplot` (R's `boxplot(x, names, range, boxwex, col, border, outline, main, xlab, ylab)`). -/
+structure BoxplotOpts where
+  names : Array String := #[]
+  range : Float := 1.5
+  boxwex : Float := 0.8
+  col : String := "white"
+  border : String := "black"
+  outline : Bool := true
+  main : String := ""
+  xlab : String := ""
+  ylab : String := ""
+
+/-- The primitives of one box at `c` (box, median, dashed whiskers, staples, outliers). -/
+def boxPrims (c : Float) (s : BoxStats) (o : BoxplotOpts) : Array Prim :=
+  if s.stats.size < 5 then #[] else
+  let hw := o.boxwex / 2.0
+  let st := fun (i : Nat) => s.stats.getD i 0.0
+  let outs := if o.outline then s.out.map (fun v => Prim.point c v o.border Pch.circle 1.0) else #[]
+  #[Prim.seg c (st 1) c (st 0) o.border 2 1.0, Prim.seg c (st 3) c (st 4) o.border 2 1.0,
+    Prim.seg (c - hw / 2.0) (st 0) (c + hw / 2.0) (st 0) o.border 1 1.0,
+    Prim.seg (c - hw / 2.0) (st 4) (c + hw / 2.0) (st 4) o.border 1 1.0,
+    Prim.rect (c - hw) (c + hw) (st 1) (st 3) o.col o.border,
+    Prim.seg (c - hw) (st 2) (c + hw) (st 2) o.border 1 3.0] ++ outs
+
+/-- R's `boxplot(groups)`: one box per group at `1, 2, …` (Tukey's hinges, whiskers to the furthest
+point within `range` times the box length). -/
+def boxplot (groups : Array (Array Float)) (o : BoxplotOpts) : Plot :=
+  let k := groups.size
+  let stats := groups.map (fun g => boxplotStats g o.range)
+  let prims := (Array.range k).foldl (fun (acc : Array Prim) i =>
+    acc ++ boxPrims (i + 1).toFloat (stats.getD i default) o) #[]
+  let vals := (Array.range k).foldl (fun (acc : Array Float) i =>
+    let s := stats.getD i default
+    acc ++ s.stats ++ (if o.outline then s.out else #[])) #[]
+  let dflt : Array String := if k == 1 then #[] else (Array.range k).map (fun i => toString (i + 1))
+  let names := if o.names.size == 0 then dflt else o.names
+  { main := o.main, xlab := o.xlab, ylab := o.ylab, prims := prims,
+    xlim := some (0.5, k.toFloat + 0.5), ylim := some (rangeOf vals),
+    xTicks := (Array.range names.size).map (fun i => ((i + 1).toFloat, names.getD i "")),
+    xaxt := names.size > 0 }
+
+end Leeai.Plot

@@ -1,0 +1,42 @@
+/-! `showPlots`: serve the interactive page over HTTP with Lee's `Std.Http` (like matplotlib's `plt.show()`),
+and optionally open it in the default browser. -/
+import Std.Http
+import Leeai.Plot.Html
+
+namespace Leeai.Plot
+
+/-- Options of `showPlots`: the page (`mfrow`, panel size, title), where to listen, how many requests to
+answer (`none`: until the program is stopped), and whether to open the browser (`open` on macOS,
+`xdg-open` elsewhere). -/
+structure ShowOpts where
+  mfrow : Nat × Nat := (1, 1)
+  width : Nat := 640
+  height : Nat := 480
+  title : String := "Leeai.Plot"
+  host : String := "127.0.0.1"
+  port : Nat := 8080
+  count : Option Nat := none
+  openBrowser : Bool := true
+
+/-- The page options of `o`. -/
+def ShowOpts.par (o : ShowOpts) : ParOpts :=
+  { mfrow := o.mfrow, width := o.width, height := o.height, title := o.title }
+
+/-- Asks the system to open `url` in a browser (errors are ignored). -/
+def openUrl (url : String) : IO Unit := do
+  let r ← IO.Process.output { cmd := "sh", args := ["-c", "open '" ++ url ++ "' 2>/dev/null || xdg-open '" ++ url ++ "' 2>/dev/null"], stdin := "", cwd := none }
+  match r with
+  | .ok _ => pure ()
+  | .error _ => pure ()
+
+/-- Serves the plots' interactive page at `http://host:port/` (every path answers the page). -/
+def showPlots (plots : Array Plot) (o : ShowOpts) : IO Unit := do
+  let page := htmlPage plots o.par
+  let url := "http://" ++ o.host ++ ":" ++ toString o.port ++ "/"
+  -- listen first, so the browser never finds the port closed
+  let l ← IO.ofExcept (← Net.listen o.host o.port)
+  IO.println ("Leeai.Plot: serving " ++ url ++ " (Ctrl-C stops)")
+  if o.openBrowser then openUrl url
+  Http.loop l (fun (_ : Http.Request) => pure (Http.Response.html 200 page)) o.count
+
+end Leeai.Plot

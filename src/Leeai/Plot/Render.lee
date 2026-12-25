@@ -1,0 +1,274 @@
+/-! Rendering a `Plot` as SVG the way R's base graphics lays it out: the plot region inside fixed margins,
+axis limits from `xlim`/`ylim` (or the data) extended by 4 % with `xaxs = "r"`, ticks at R's `pretty`
+breaks inside the limits (labels formatted together, as R does), a box, titles, legends. `figureSvg`
+puts several plots on one page, row by row (R's `par(mfrow = c(rows, cols))`); `saveSvg` writes it. -/
+import Leeai.Plot.Core
+import Leeai.Plot.Svg
+
+namespace Leeai.Plot
+
+/-- Page options (R's `par(mfrow)` and the device size): `mfrow = (rows, cols)`, each panel `width` ×
+`height` pixels. -/
+structure ParOpts where
+  mfrow : Nat × Nat := (1, 1)
+  width : Nat := 640
+  height : Nat := 480
+  /-- The page title (HTML) . -/
+  title : String := "Leeai.Plot"
+
+/-! ## Axes -/
+
+/-- R's axis limits from `lim`: a zero-width range is widened (±40 %, or ±1 at 0), then `axs = "r"`
+extends it by 4 % on each side. -/
+def axisLim (lim : Float × Float) (axs : String) : Float × Float :=
+  let (lo, hi) := lim
+  let (lo, hi) :=
+    if lo == hi then
+      (if lo == 0.0 then (-1.0, 1.0) else (lo - 0.4 * Float.abs lo, hi + 0.4 * Float.abs hi))
+    else (lo, hi)
+  if axs == "i" then (lo, hi) else
+  let d := 0.04 * (hi - lo)
+  (lo - d, hi + d)
+
+/-- R's axis ticks on `[lo, hi]`: `pretty` breaks (about 5 intervals) that fall inside, labelled in one
+common format with 7 significant digits. -/
+def axisTicks (lo hi : Float) : Array (Float × String) :=
+  let br := prettyRange lo hi 5 1
+  let eps := 1e-10 * (hi - lo)
+  let inside := br.filter (fun v => lo - eps ≤ v && v ≤ hi + eps)
+  let labs := RStat.fmtCommon inside 7
+  (Array.range inside.size).map (fun i => (inside.getD i 0.0, labs.getD i ""))
+
+/-- The plot region of a panel (`w` × `h` pixels, margins `ml mr mt mb`) and the user coordinates
+`[xlo, xhi] × [ylo, yhi]` it shows (R's `par("usr")`). -/
+structure Frame where
+  w : Float
+  h : Float
+  ml : Float := 64.0
+  mr : Float := 24.0
+  mt : Float := 56.0
+  mb : Float := 64.0
+  xlo : Float
+  xhi : Float
+  ylo : Float
+  yhi : Float
+
+/-- Screen x of user x. -/
+def Frame.sx (f : Frame) (x : Float) : Float := f.ml + (x - f.xlo) / (f.xhi - f.xlo) * (f.w - f.ml - f.mr)
+
+/-- Screen y of user y. -/
+def Frame.sy (f : Frame) (y : Float) : Float := f.h - f.mb - (y - f.ylo) / (f.yhi - f.ylo) * (f.h - f.mt - f.mb)
+
+/-- The user limits of `p`: its `xlim`/`ylim` (or the data range), extended by its `xaxs`/`yaxs`. -/
+def plotLims (p : Plot) : (Float × Float) × (Float × Float) :=
+  let (dx, dy) := dataBounds p
+  (axisLim (p.xlim.getD dx) p.xaxs, axisLim (p.ylim.getD dy) p.yaxs)
+
+/-- The frame of `p` in a `w` × `h` panel. -/
+def plotFrame (p : Plot) (w h : Float) : Frame :=
+  let ((xlo, xhi), (ylo, yhi)) := plotLims p
+  { w := w, h := h, xlo := xlo, xhi := xhi, ylo := ylo, yhi := yhi }
+
+/-- The x ticks of `p` (its own, or `pretty` ones). -/
+def xTicksOf (p : Plot) (f : Frame) : Array (Float × String) :=
+  if p.xTicks.size > 0 then p.xTicks else axisTicks f.xlo f.xhi
+
+/-- The y ticks of `p`. -/
+def yTicksOf (p : Plot) (f : Frame) : Array (Float × String) :=
+  if p.yTicks.size > 0 then p.yTicks else axisTicks f.ylo f.yhi
+
+/-! ## Elements -/
+
+def fontFamily : String := "Helvetica,Arial,sans-serif"
+
+/-- A text element. -/
+def textEl (x y : Float) (s anchor : String) (size : Nat) (extra : String) : String :=
+  "<text x=\"" ++ fx x ++ "\" y=\"" ++ fx y ++ "\" text-anchor=\"" ++ anchor ++ "\" font-size=\""
+    ++ toString size ++ "\" font-family=\"" ++ fontFamily ++ "\"" ++ extra ++ ">" ++ escapeXml s ++ "</text>"
+
+/-- R's line types as SVG dashes: 1 solid, 2 dashed, 3 dotted, 4 dotdash, 5 longdash, 6 twodash. -/
+def ltyDash (lty : Nat) : String :=
+  let k := lty % 7
+  if k == 2 then "4,4" else if k == 3 then "1,3" else if k == 4 then "1,3,4,3"
+  else if k == 5 then "7,3" else if k == 6 then "2,2,6,2" else ""
+
+/-- Stroke attributes: colour, width, dashes. -/
+def strokeAttrs (col : String) (lty : Nat) (lwd : Float) : String :=
+  let d := ltyDash lty
+  attr "stroke" col ++ attr "stroke-width" (fx lwd) ++ (if d == "" then "" else attr "stroke-dasharray" d)
+
+/-- A line segment in screen coordinates. -/
+def lineEl (x1 y1 x2 y2 : Float) (col : String) (lty : Nat) (lwd : Float) : String :=
+  "<line x1=\"" ++ fx x1 ++ "\" y1=\"" ++ fx y1 ++ "\" x2=\"" ++ fx x2 ++ "\" y2=\"" ++ fx y2 ++ "\""
+    ++ strokeAttrs col lty lwd ++ "/>"
+
+/-- `x,y x,y …` of screen points. -/
+def pointsAttr (xs ys : Array Float) : String :=
+  let ok := fun (i : Nat) =>
+    let x := xs.getD i 0.0
+    let y := ys.getD i 0.0
+    !(x.isNaN || y.isNaN || x.isInf || y.isInf)
+  joinS " " (((Array.range (Nat.min xs.size ys.size)).filter ok).map (fun i =>
+    fx (xs.getD i 0.0) ++ "," ++ fx (ys.getD i 0.0)))
+
+/-- A polygon from screen points: filled, or outlined with `fill = false`. -/
+def polyEl (pts : String) (col : String) (fill : Bool) : String :=
+  "<polygon points=\"" ++ pts ++ "\"" ++
+    (if fill then attr "fill" col else attr "fill" "none" ++ attr "stroke" col) ++ "/>"
+
+/-- A point symbol (R's `pch`) of radius `r` at screen `(cx, cy)`. -/
+def pointEl (cx cy r : Float) (col : String) (pch : Pch) : String :=
+  let c := fx cx
+  let cyS := fx cy
+  let tri := fun (s : Float) => fx cx ++ "," ++ fx (cy - s * r * 1.15) ++ " " ++ fx (cx - r * 1.0) ++ ","
+    ++ fx (cy + s * r * 0.75) ++ " " ++ fx (cx + r * 1.0) ++ "," ++ fx (cy + s * r * 0.75)
+  let dia := fx cx ++ "," ++ fx (cy - r * 1.3) ++ " " ++ fx (cx + r * 1.3) ++ "," ++ cyS ++ " " ++ fx cx ++ ","
+    ++ fx (cy + r * 1.3) ++ " " ++ fx (cx - r * 1.3) ++ "," ++ cyS
+  let sq := fun (fill : Bool) => "<rect x=\"" ++ fx (cx - r) ++ "\" y=\"" ++ fx (cy - r) ++ "\" width=\""
+    ++ fx (2.0 * r) ++ "\" height=\"" ++ fx (2.0 * r) ++ "\""
+    ++ (if fill then attr "fill" col else attr "fill" "none" ++ attr "stroke" col) ++ "/>"
+  match pch with
+  | .circle => "<circle cx=\"" ++ c ++ "\" cy=\"" ++ cyS ++ "\" r=\"" ++ fx r ++ "\"" ++ attr "fill" "none" ++ attr "stroke" col ++ "/>"
+  | .circleFill => "<circle cx=\"" ++ c ++ "\" cy=\"" ++ cyS ++ "\" r=\"" ++ fx r ++ "\"" ++ attr "fill" col ++ "/>"
+  | .square => sq false
+  | .squareFill => sq true
+  | .triangleUp => polyEl (tri 1.0) col false
+  | .triangleFill => polyEl (tri 1.0) col true
+  | .triangleDown => polyEl (tri (-1.0)) col false
+  | .diamond => polyEl dia col false
+  | .diamondFill => polyEl dia col true
+  | .cross => lineEl (cx - r) cy (cx + r) cy col 1 1.0 ++ lineEl cx (cy - r) cx (cy + r) col 1 1.0
+  | .xmark => lineEl (cx - r) (cy - r) (cx + r) (cy + r) col 1 1.0 ++ lineEl (cx - r) (cy + r) (cx + r) (cy - r) col 1 1.0
+
+/-- An arrow from screen `(x0, y0)` to `(x1, y1)` with a head at the end. -/
+def arrowEl (x0 y0 x1 y1 : Float) (col : String) : String :=
+  let dx := x1 - x0
+  let dy := y1 - y0
+  let len := Float.sqrt (dx * dx + dy * dy)
+  let ux := if Float.lt len 1e-9 then 0.0 else dx / len
+  let uy := if Float.lt len 1e-9 then 0.0 else dy / len
+  let bx := x1 - 9.0 * ux
+  let byy := y1 - 9.0 * uy
+  lineEl x0 y0 x1 y1 col 1 1.0 ++ polyEl (fx x1 ++ "," ++ fx y1 ++ " " ++ fx (bx - 4.0 * uy) ++ "," ++ fx (byy + 4.0 * ux)
+    ++ " " ++ fx (bx + 4.0 * uy) ++ "," ++ fx (byy - 4.0 * ux)) col true
+
+/-- One primitive in the frame `f`. -/
+def primSvg (f : Frame) : Prim → String
+  | .point x y col pch cex => pointEl (f.sx x) (f.sy y) (3.5 * cex) col pch
+  | .polyline xs ys col lty lwd =>
+    "<polyline points=\"" ++ pointsAttr (xs.map f.sx) (ys.map f.sy) ++ "\"" ++ attr "fill" "none"
+      ++ strokeAttrs col lty lwd ++ "/>"
+  | .rect x0 x1 y0 y1 fill stroke =>
+    let px := fmin (f.sx x0) (f.sx x1)
+    let py := fmin (f.sy y0) (f.sy y1)
+    "<rect x=\"" ++ fx px ++ "\" y=\"" ++ fx py ++ "\" width=\"" ++ fx (Float.abs (f.sx x1 - f.sx x0))
+      ++ "\" height=\"" ++ fx (Float.abs (f.sy y1 - f.sy y0)) ++ "\"" ++ attr "fill" fill ++ attr "stroke" stroke ++ "/>"
+  | .seg x0 y0 x1 y1 col lty lwd => lineEl (f.sx x0) (f.sy y0) (f.sx x1) (f.sy y1) col lty lwd
+  | .abline a b col lty lwd => lineEl (f.sx f.xlo) (f.sy (a + b * f.xlo)) (f.sx f.xhi) (f.sy (a + b * f.xhi)) col lty lwd
+  | .ablineH h col lty lwd => lineEl (f.sx f.xlo) (f.sy h) (f.sx f.xhi) (f.sy h) col lty lwd
+  | .ablineV v col lty lwd => lineEl (f.sx v) (f.sy f.ylo) (f.sx v) (f.sy f.yhi) col lty lwd
+  | .text x y s col => textEl (f.sx x) (f.sy y + 4.0) s "middle" 12 (attr "fill" col)
+  | .polygon xs ys fill stroke =>
+    "<polygon points=\"" ++ pointsAttr (xs.map f.sx) (ys.map f.sy) ++ "\"" ++ attr "fill" fill ++ attr "stroke" stroke ++ "/>"
+  | .arrow x0 y0 x1 y1 col => arrowEl (f.sx x0) (f.sy y0) (f.sx x1) (f.sy y1) col
+
+/-! ## Axes, titles, legends -/
+
+/-- The x axis: a line from the first to the last tick, tick marks outwards, labels below (labels only
+with `labelsOnly`). -/
+def xAxisSvg (f : Frame) (ticks : Array (Float × String)) (labelsOnly : Bool) : String :=
+  let y0 := f.h - f.mb
+  let inside := ticks.filter (fun t => f.xlo ≤ t.1 && t.1 ≤ f.xhi)
+  let marks := inside.map (fun t =>
+    (if labelsOnly then "" else lineEl (f.sx t.1) y0 (f.sx t.1) (y0 + 7.0) "black" 1 1.0)
+      ++ textEl (f.sx t.1) (y0 + 22.0) t.2 "middle" 12 "")
+  let line := if labelsOnly || inside.size == 0 then "" else
+    lineEl (f.sx (inside.getD 0 (0.0, "")).1) y0 (f.sx (inside.getD (inside.size - 1) (0.0, "")).1) y0 "black" 1 1.0
+  line ++ concatS marks
+
+/-- The y axis: line, tick marks to the left, labels parallel to the axis (R's `las = 0`). -/
+def yAxisSvg (f : Frame) (ticks : Array (Float × String)) : String :=
+  let x0 := f.ml
+  let inside := ticks.filter (fun t => f.ylo ≤ t.1 && t.1 ≤ f.yhi)
+  let marks := inside.map (fun t =>
+    let y := f.sy t.1
+    lineEl (x0 - 7.0) y x0 y "black" 1 1.0 ++
+      textEl (x0 - 12.0) y t.2 "middle" 12 (" transform=\"rotate(-90 " ++ fx (x0 - 12.0) ++ " " ++ fx y ++ ")\""))
+  let line := if inside.size == 0 then "" else
+    lineEl x0 (f.sy (inside.getD 0 (0.0, "")).1) x0 (f.sy (inside.getD (inside.size - 1) (0.0, "")).1) "black" 1 1.0
+  line ++ concatS marks
+
+/-- The legend's top-left corner for a box `bw` × `bh` at the position keyword `pos`. -/
+def legendCorner (f : Frame) (pos : String) (bw bh : Float) : Float × Float :=
+  let l := f.ml + 8.0
+  let r := f.w - f.mr - 8.0 - bw
+  let cx := (f.ml + f.w - f.mr - bw) / 2.0
+  let t := f.mt + 8.0
+  let b := f.h - f.mb - 8.0 - bh
+  let cy := (f.mt + f.h - f.mb - bh) / 2.0
+  if pos == "topleft" then (l, t) else if pos == "bottomright" then (r, b)
+  else if pos == "bottomleft" then (l, b) else if pos == "top" then (cx, t)
+  else if pos == "bottom" then (cx, b) else if pos == "left" then (l, cy)
+  else if pos == "right" then (r, cy) else if pos == "center" then (cx, cy) else (r, t)
+
+/-- One legend: a white box with a symbol and a label per entry. -/
+def legendSvg (f : Frame) (pos : String) (items : Array LegendItem) (title : String) : String :=
+  let rowH := 18.0
+  let maxLen := items.foldl (fun acc it => Nat.max acc it.label.length) title.length
+  let bw := maxLen.toFloat * 7.0 + 44.0
+  let top := if title == "" then 0.0 else rowH
+  let bh := items.size.toFloat * rowH + top + 8.0
+  let (x0, y0) := legendCorner f pos bw bh
+  let box := "<rect x=\"" ++ fx x0 ++ "\" y=\"" ++ fx y0 ++ "\" width=\"" ++ fx bw ++ "\" height=\"" ++ fx bh
+    ++ "\"" ++ attr "fill" "white" ++ attr "stroke" "black" ++ "/>"
+  let head := if title == "" then "" else textEl (x0 + bw / 2.0) (y0 + 16.0) title "middle" 12 ""
+  let rows := (Array.range items.size).map (fun i =>
+    let it := items.getD i default
+    let cy := y0 + top + 13.0 + i.toFloat * rowH
+    let ln := if it.kind == "p" then "" else lineEl (x0 + 8.0) cy (x0 + 32.0) cy it.col it.lty it.lwd
+    let pt := if it.kind == "l" then "" else pointEl (x0 + 20.0) cy 3.5 it.col it.pch
+    ln ++ pt ++ textEl (x0 + 38.0) (cy + 4.0) it.label "start" 12 "")
+  box ++ head ++ concatS rows
+
+/-- Everything of `p` drawn in the frame `f`; `clip` names the plot region's clip path. -/
+def plotBody (p : Plot) (f : Frame) (clip : String) : String :=
+  let pw := f.w - f.ml - f.mr
+  let ph := f.h - f.mt - f.mb
+  let region := "<rect x=\"" ++ fx f.ml ++ "\" y=\"" ++ fx f.mt ++ "\" width=\"" ++ fx pw ++ "\" height=\"" ++ fx ph ++ "\""
+  let titles := textEl (f.w / 2.0) 30.0 p.main "middle" 16 " font-weight=\"bold\""
+    ++ textEl (f.ml + pw / 2.0) (f.h - 18.0) p.xlab "middle" 13 ""
+    ++ textEl 18.0 (f.mt + ph / 2.0) p.ylab "middle" 13
+      (" transform=\"rotate(-90 18 " ++ fx (f.mt + ph / 2.0) ++ ")\"")
+  let axes := if !p.axes then "" else
+    (if p.xaxt then xAxisSvg f (xTicksOf p f) p.xLabelsOnly else "") ++ (if p.yaxt then yAxisSvg f (yTicksOf p f) else "")
+  let box := if p.frame then region ++ attr "fill" "none" ++ attr "stroke" "black" ++ "/>" else ""
+  "<defs><clipPath id=\"" ++ clip ++ "\">" ++ region ++ "/></clipPath></defs>" ++ titles ++ axes
+    ++ "<g clip-path=\"url(#" ++ clip ++ ")\">" ++ concatS (p.prims.map (primSvg f)) ++ "</g>" ++ box
+    ++ concatS (p.legends.map (fun (l : String × Array LegendItem × String) => legendSvg f l.1 l.2.1 l.2.2))
+
+/-- `p` as a nested `<svg>` panel at `(x, y)`, `w` × `h` pixels; `id` makes its clip path unique. -/
+def panelSvg (p : Plot) (x y w h id : Nat) : String :=
+  let f := plotFrame p w.toFloat h.toFloat
+  s!"<svg x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">"
+    ++ s!"<rect width=\"{w}\" height=\"{h}\" fill=\"white\"/>" ++ plotBody p f s!"lp-clip{id}" ++ "</svg>"
+
+/-- The number of rows a page needs for `n` panels: `mfrow`'s rows, more if they do not fit. -/
+def pageRows (n : Nat) (o : ParOpts) : Nat :=
+  let cols := Nat.max 1 o.mfrow.2
+  Nat.max o.mfrow.1 ((n + cols - 1) / cols)
+
+/-- Several plots on one SVG page, filled row by row (R's `par(mfrow = c(rows, cols))`). -/
+def figureSvg (plots : Array Plot) (o : ParOpts) : String :=
+  let cols := Nat.max 1 o.mfrow.2
+  let rows := pageRows plots.size o
+  svgDoc (cols * o.width) (rows * o.height) (concatS ((Array.range plots.size).map (fun k =>
+    panelSvg (plots.getD k default) ((k % cols) * o.width) ((k / cols) * o.height) o.width o.height k)))
+
+/-- One plot as an SVG document. -/
+def renderSvg (p : Plot) : String := figureSvg #[p] {}
+
+/-- Writes the plots to an SVG file (R's `svg(path); par(mfrow = …); …; dev.off()`). -/
+def saveSvg (path : String) (plots : Array Plot) (o : ParOpts) : IO Unit :=
+  IO.writeFile path (figureSvg plots o)
+
+end Leeai.Plot

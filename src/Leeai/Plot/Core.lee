@@ -1,0 +1,260 @@
+/-! The plot model: point shapes (`pch`), primitives in data coordinates, a `Plot` (one figure, built up as a
+value like R's current plot), R's `pretty` tick algorithm, data bounds and colour palettes. -/
+import Leeai.Plot.Svg
+
+namespace Leeai.Plot
+
+/-- Point shapes (a subset of R's `pch`; `…Fill` are solid). -/
+inductive Pch where
+  | circle | square | triangleUp | triangleDown | cross | xmark | diamond
+  | circleFill | squareFill | triangleFill | diamondFill
+deriving Inhabited, Repr, BEq
+
+/-- R's `pch` number as a shape: 0 square, 1 circle, 2 triangle, 3 plus, 4 cross, 5 diamond, 6 down triangle,
+15–18 solid square/circle/triangle/diamond, 19–20 solid circle; others a circle. -/
+def pchOfNat (n : Nat) : Pch :=
+  let k := n % 26
+  if k == 0 then .square else if k == 2 then .triangleUp else if k == 3 then .cross
+  else if k == 4 then .xmark else if k == 5 then .diamond else if k == 6 then .triangleDown
+  else if k == 15 then .squareFill else if k == 16 then .circleFill else if k == 17 then .triangleFill
+  else if k == 18 then .diamondFill else if k == 19 || k == 20 then .circleFill
+  else .circle
+
+/-- A legend entry: label and style (`kind` "p" a point, "l" a line, "b" both). -/
+structure LegendItem where
+  label : String
+  kind : String := "l"
+  col : String := "black"
+  pch : Pch := Pch.circle
+  lty : Nat := 1
+  lwd : Float := 1.0
+deriving Inhabited
+
+/-- Graphic primitives in data coordinates. -/
+inductive Prim where
+  | point (x y : Float) (col : String) (pch : Pch) (cex : Float)
+  | polyline (xs ys : Array Float) (col : String) (lty : Nat) (lwd : Float)
+  | rect (x0 x1 y0 y1 : Float) (fill stroke : String)
+  | seg (x0 y0 x1 y1 : Float) (col : String) (lty : Nat) (lwd : Float)
+  | abline (a b : Float) (col : String) (lty : Nat) (lwd : Float)
+  | ablineH (h : Float) (col : String) (lty : Nat) (lwd : Float)
+  | ablineV (v : Float) (col : String) (lty : Nat) (lwd : Float)
+  | text (x y : Float) (s : String) (col : String)
+  | polygon (xs ys : Array Float) (fill stroke : String)
+  | arrow (x0 y0 x1 y1 : Float) (col : String)
+deriving Inhabited
+
+/-- One figure: titles, primitives, optional limits and ticks. `xaxs`/`yaxs` are R's axis styles: "r" extends
+the range by 4 %, "i" uses it as is. -/
+structure Plot where
+  main : String := ""
+  xlab : String := ""
+  ylab : String := ""
+  prims : Array Prim := #[]
+  xlim : Option (Float × Float) := none
+  ylim : Option (Float × Float) := none
+  /-- Custom x ticks (position, label); empty: chosen by `pretty`. -/
+  xTicks : Array (Float × String) := #[]
+  yTicks : Array (Float × String) := #[]
+  /-- Draw the axes (R's `axes`). -/
+  axes : Bool := true
+  /-- Draw a box around the plot region (R's `frame.plot`). -/
+  frame : Bool := true
+  xaxs : String := "r"
+  yaxs : String := "r"
+  /-- Draw the x axis as labels only, without its line and tick marks (`barplot`'s names). -/
+  xLabelsOnly : Bool := false
+  /-- Draw the x / y axis at all (R's `xaxt`/`yaxt` "s" or "n"). -/
+  xaxt : Bool := true
+  yaxt : Bool := true
+  /-- Legends (position keyword, items, title), added by `legend`. -/
+  legends : Array (String × Array LegendItem × String) := #[]
+deriving Inhabited
+
+def fmin (a b : Float) : Float := if Float.lt b a then b else a
+def fmax (a b : Float) : Float := if Float.lt a b then b else a
+
+/-! ## R's `pretty` -/
+
+def prettyDown (ns unit lo : Float) : Nat → Float
+  | 0 => ns
+  | k + 1 => if Float.lt (lo + 1e-10 * unit) (ns * unit) then prettyDown (ns - 1.0) unit lo k else ns
+
+def prettyUp (nu unit up : Float) : Nat → Float
+  | 0 => nu
+  | k + 1 => if Float.lt (nu * unit) (up - 1e-10 * unit) then prettyUp (nu + 1.0) unit up k else nu
+
+/-- R_pretty's cell: the range split into `n` parts, or (for a range too small to split) a fraction of
+the values' size. -/
+def prettyCell (lo up : Float) (n minN : Nat) : Float :=
+  let dx := up - lo
+  let zero := dx == 0.0 && up == 0.0
+  let cellAbs := if zero then 1.0 else fmax (Float.abs lo) (Float.abs up)
+  let uu := (1.0 + 1.0 / 2.5) * (Nat.max 1 n).toFloat * 2.220446049250313e-16
+  let small := zero || Float.lt dx (cellAbs * uu * 3.0)
+  if small then
+    let c1 := if Float.lt 10.0 cellAbs then 9.0 + cellAbs / 10.0 else cellAbs
+    let c2 := c1 * 0.75
+    if minN > 1 then c2 / minN.toFloat else c2
+  else if n > 1 then dx / n.toFloat else dx
+
+/-- R_pretty's unit for a cell: 1, 2, 5 or 10 times a power of ten (`high.u.bias = 1.5`,
+`u5.bias = 2.75`). -/
+def prettyUnit (cell : Float) : Float :=
+  let base := Float.pow 10.0 (Float.floor (Float.log10 cell))
+  if Float.lt (2.0 * base - cell) (1.5 * (cell - base)) then
+    if Float.lt (5.0 * base - cell) (2.75 * (cell - 2.0 * base)) then
+      if Float.lt (10.0 * base - cell) (1.5 * (cell - 5.0 * base)) then 10.0 * base else 5.0 * base
+    else 2.0 * base
+  else base
+
+/-- `ns`, `nu` widened to at least `minN` intervals, as R_pretty does. -/
+def prettyWiden (ns nu : Float) (minN : Nat) : Float × Float :=
+  let k := (0.5 + nu - ns).toNat
+  if k ≥ minN then (ns, nu) else
+  let d := minN - k
+  if Float.lt ns 0.0 then (ns - (d / 2).toFloat, nu + (d / 2 + d % 2).toFloat)
+  else (ns - (d / 2 + d % 2).toFloat, nu + (d / 2).toFloat)
+
+/-- `k + 1` equally spaced values from `l` to `u`, values within `1e-14` intervals of 0 set to 0 (R's
+`pretty.default`). -/
+def prettySeq (l u : Float) (k : Nat) : Array Float :=
+  if k == 0 then #[l] else
+  let delta := (u - l) / k.toFloat
+  (Array.range (k + 1)).map (fun i =>
+    let s := l + i.toFloat * delta
+    if Float.lt (Float.abs s) (1e-14 * delta) then 0.0 else s)
+
+/-- R's `pretty` on the range `[lo, up]` (R_pretty with `high.u.bias = 1.5`, `u5.bias = 2.75`): about `n + 1`
+equally spaced round values (1, 2 or 5 × 10^k apart) covering the range, at least `minN` intervals. -/
+def prettyRange (lo up : Float) (n minN : Nat) : Array Float :=
+  let unit := prettyUnit (prettyCell lo up n minN)
+  let ns0 := prettyDown (Float.floor (lo / unit + 1e-10)) unit lo 4
+  let nu0 := prettyUp (Float.ceil (up / unit - 1e-10)) unit up 4
+  let w := prettyWiden ns0 nu0 minN
+  prettySeq (w.1 * unit) (w.2 * unit) (0.5 + w.2 - w.1).toNat
+
+/-- The minimum and maximum of `xs` (`(0, 1)` when empty). -/
+def extent (xs : Array Float) : Float × Float :=
+  if xs.size == 0 then (0.0, 1.0)
+  else (xs.foldl fmin (xs.getD 0 0.0), xs.foldl fmax (xs.getD 0 0.0))
+
+/-- R's `pretty(x, n)`: `pretty` over the range of `x`, `min.n = n / 3`. -/
+def pretty (x : Array Float) (n : Nat) : Array Float :=
+  let (lo, hi) := extent x
+  prettyRange lo hi n (n / 3)
+
+/-! ## Colours -/
+
+def hexVal (c : Char) : Nat :=
+  if c.isDigit then c.toNat - '0'.toNat
+  else if 'A' ≤ c && c ≤ 'F' then c.toNat - 'A'.toNat + 10
+  else if 'a' ≤ c && c ≤ 'f' then c.toNat - 'a'.toNat + 10
+  else 0
+
+def hexDigit (v : Nat) : Char := if v < 10 then Char.ofNat (48 + v) else Char.ofNat (55 + v)
+
+def hex2 (v : Nat) : String :=
+  let w := Nat.min v 255
+  String.mk [hexDigit (w / 16), hexDigit (w % 16)]
+
+/-- R's `rgb(r, g, b, maxColorValue = 255)`: `#RRGGBB`. -/
+def rgbHex (r g b : Nat) : String := "#" ++ hex2 r ++ hex2 g ++ hex2 b
+
+/-- `#RRGGBB` as RGB in [0, 1]. -/
+def hexToRgb (s : String) : Float × Float × Float :=
+  let cs := s.toList
+  if cs.length < 7 then (0.0, 0.0, 0.0)
+  else
+    let v := fun (i : Nat) => hexVal (cs.getD (2 * i + 1) '0') * 16 + hexVal (cs.getD (2 * i + 2) '0')
+    ((v 0).toFloat / 255.0, (v 1).toFloat / 255.0, (v 2).toFloat / 255.0)
+
+def to255 (v : Float) : Nat := (Float.round (fmax 0.0 (fmin 1.0 v) * 255.0)).toNat
+
+/-- Linear interpolation between two `#RRGGBB` colours (t in [0, 1]). -/
+def lerpColor (t : Float) (c1 c2 : String) : String :=
+  let (r1, g1, b1) := hexToRgb c1
+  let (r2, g2, b2) := hexToRgb c2
+  let mix := fun (a b : Float) => to255 (a + (b - a) * t)
+  rgbHex (mix r1 r2) (mix g1 g2) (mix b1 b2)
+
+/-- HSL (h in [0, 360), s, l in [0, 1]) as `#RRGGBB`. -/
+def hslToHex (h s l : Float) : String :=
+  let c := (1.0 - Float.abs (2.0 * l - 1.0)) * s
+  let hp := h / 60.0
+  let hpm := hp - 2.0 * Float.floor (hp / 2.0)
+  let x := c * (1.0 - Float.abs (hpm - 1.0))
+  let rgb : Float × Float × Float :=
+    if Float.lt hp 1.0 then (c, x, 0.0)
+    else if Float.lt hp 2.0 then (x, c, 0.0)
+    else if Float.lt hp 3.0 then (0.0, c, x)
+    else if Float.lt hp 4.0 then (0.0, x, c)
+    else if Float.lt hp 5.0 then (x, 0.0, c)
+    else (c, 0.0, x)
+  let m := l - c / 2.0
+  let (r, g, b) := rgb
+  rgbHex (to255 (r + m)) (to255 (g + m)) (to255 (b + m))
+
+def stopIndex (stops : Array (Float × String)) (t : Float) (i : Nat) : Nat → Nat
+  | 0 => i
+  | k + 1 => if i + 1 < stops.size && Float.lt (stops.getD (i + 1) (1.0, "")).1 t then stopIndex stops t (i + 1) k else i
+
+/-- `n` colours interpolated along `stops` (positions increasing from 0 to 1). -/
+def paletteLerp (n : Nat) (stops : Array (Float × String)) : Array String :=
+  (Array.range n).map (fun i =>
+    let t := if n == 1 then 0.0 else i.toFloat / (n - 1).toFloat
+    let idx := stopIndex stops t 0 stops.size
+    let (t0, c0) := stops.getD idx (0.0, "#000000")
+    let (t1, c1) := stops.getD (Nat.min (idx + 1) (stops.size - 1)) (1.0, "#000000")
+    let lt := if Float.lt (t1 - t0) 1e-12 then 0.0 else (t - t0) / (t1 - t0)
+    lerpColor lt c0 c1)
+
+/-- R's `rainbow(n)`: hues from red round the circle. -/
+def rainbow (n : Nat) : Array String :=
+  (Array.range n).map (fun i => hslToHex (360.0 * i.toFloat / (if n == 1 then 1.0 else n.toFloat)) 1.0 0.5)
+
+/-- Like R's `heat.colors(n)`: red to yellow. -/
+def heatColors (n : Nat) : Array String := paletteLerp n #[(0.0, "#FF0000"), (1.0, "#FFFF00")]
+
+/-- Like R's `terrain.colors(n)`: green, tan, blue, white. -/
+def terrainColors (n : Nat) : Array String :=
+  paletteLerp n #[(0.0, "#00A600"), (0.4, "#EBC79E"), (0.75, "#6EA5D8"), (1.0, "#F7F7F7")]
+
+/-- Like R's `topo.colors(n)`: blue, cyan, yellow, white. -/
+def topoColors (n : Nat) : Array String :=
+  paletteLerp n #[(0.0, "#4F4FFF"), (0.4, "#00C8C8"), (0.75, "#FDE47F"), (1.0, "#FFFFFF")]
+
+/-- R's default `palette()` (R ≥ 4.0); `col = k` in R is `palette[(k - 1) % 8]`. -/
+def palette : Array String :=
+  #["black", "#DF536B", "#61D04F", "#2297E6", "#28E2E5", "#CD0BBC", "#F5C710", "gray62"]
+
+/-! ## Data bounds -/
+
+/-- Running bounds: (xlo, xhi, ylo, yhi), `none` until a point is seen. -/
+abbrev Bounds := Option ((Float × Float) × (Float × Float))
+
+def Bounds.add (b : Bounds) (x y : Float) : Bounds :=
+  if x.isNaN || y.isNaN then b else
+  match b with
+  | none => some ((x, x), (y, y))
+  | some ((x0, x1), (y0, y1)) => some ((fmin x0 x, fmax x1 x), (fmin y0 y, fmax y1 y))
+
+def Bounds.addAll (b : Bounds) (xs ys : Array Float) : Bounds :=
+  (Array.range (Nat.min xs.size ys.size)).foldl (fun acc i => acc.add (xs.getD i 0.0) (ys.getD i 0.0)) b
+
+def Prim.bounds (b : Bounds) : Prim → Bounds
+  | .point x y _ _ _ => b.add x y
+  | .polyline xs ys _ _ _ => b.addAll xs ys
+  | .rect x0 x1 y0 y1 _ _ => (b.add x0 y0).add x1 y1
+  | .seg x0 y0 x1 y1 _ _ _ => (b.add x0 y0).add x1 y1
+  | .polygon xs ys _ _ => b.addAll xs ys
+  | .arrow x0 y0 x1 y1 _ => (b.add x0 y0).add x1 y1
+  | _ => b
+
+/-- The x and y ranges of every primitive (`(0, 1)` each when there are none). -/
+def dataBounds (p : Plot) : (Float × Float) × (Float × Float) :=
+  match p.prims.foldl Prim.bounds none with
+  | some r => r
+  | none => ((0.0, 1.0), (0.0, 1.0))
+
+end Leeai.Plot
