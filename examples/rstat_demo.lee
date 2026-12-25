@@ -1,0 +1,174 @@
+-- R's statistics API in Lee: a tour of Leeai.RStat (descriptive statistics, distributions, random
+-- numbers, hypothesis tests, lm, prcomp), each line with the R call it stands for.
+-- expect: == descriptive statistics
+-- expect: mean                   =     5.650000    # R: mean(before)
+-- expect: sd                     =     0.437798    # R: sd(before)
+-- expect: median                 =     5.750000    # R: median(before)
+-- expect: quantile 0.25          =     5.350000    # R: quantile(before, 0.25)
+-- expect: cor                    =    -0.204442    # R: cor(before, after)
+-- expect: summary(before):
+-- expect:    Min. 1st Qu.  Median    Mean 3rd Qu.    Max.
+-- expect:   4.900   5.350   5.750   5.650   5.975   6.200
+-- expect: == distributions
+-- expect: pnorm 1.96             =     0.975002    # R: pnorm(1.96)
+-- expect: pnorm upper            =     0.024998    # R: pnorm(1.96, lower.tail = FALSE)
+-- expect: qnorm 0.975            =    13.919928    # R: qnorm(0.975, mean = 10, sd = 2)
+-- expect: pt                     =     0.911351    # R: pt(1.5, 7)
+-- expect: qt                     =     2.262157    # R: qt(0.975, 9)
+-- expect: dexp                   =     0.735759    # R: dexp(0.5, rate = 2)
+-- expect: qgamma                 =     7.231135    # R: qgamma(0.7, shape = 3, scale = 2)
+-- expect: qbeta                  =     0.181803    # R: qbeta(0.3, 2, 5)
+-- expect: qchisq                 =    11.070498    # R: qchisq(0.95, 5)
+-- expect: pf upper               =     0.097450    # R: pf(3, 4, 7, lower.tail = FALSE)
+-- expect: dbinom                 =     0.266828    # R: dbinom(3, 10, 0.3)
+-- expect: qbinom                 =            4    # R: qbinom(0.7, 10, 0.3)
+-- expect: ppois                  =     0.757576    # R: ppois(3, 2.5)
+-- expect: qpois                  =            6    # R: qpois(0.8, 4.2)
+-- expect: dhyper                 =     0.141414    # R: dhyper(2, 8, 4, 5)
+-- expect: == random numbers (seeded like R's set.seed(1), but leeai's own generator)
+-- expect: rnorm mean             =     0.004104    # R: mean(rnorm(10000))
+-- expect: rnorm sd               =     0.987390    # R: sd(rnorm(10000))
+-- expect: rgamma mean            =     5.983203    # R: mean(rgamma(10000, 3, scale = 2))
+-- expect: rpois mean             =     4.246600    # R: mean(rpois(10000, 4.2))
+-- expect: == hypothesis tests
+-- expect: 	Welch Two Sample t-test
+-- expect: data:  x and y
+-- expect: t = -4.7804, df = 17.881, p-value = 0.0001523
+-- expect: alternative hypothesis: true difference in means is not equal to 0
+-- expect: 95 percent confidence interval:
+-- expect:  -1.2957226 -0.5042774
+-- expect: sample estimates:
+-- expect: mean of x mean of y
+-- expect:      5.65      6.55
+-- expect: 	Paired t-test
+-- expect: data:  x and y
+-- expect: t = -4.3571, df = 9, p-value = 0.001831
+-- expect: alternative hypothesis: true mean difference is not equal to 0
+-- expect: 95 percent confidence interval:
+-- expect:  -1.3672692 -0.4327308
+-- expect: sample estimates:
+-- expect: mean difference
+-- expect:            -0.9
+-- expect: 	Exact binomial test
+-- expect: data:  x and n
+-- expect: number of successes = 65, number of trials = 100, p-value = 0.003518
+-- expect: alternative hypothesis: true probability of success is not equal to 0.5
+-- expect: 95 percent confidence interval:
+-- expect:  0.5481506 0.7427062
+-- expect: sample estimates:
+-- expect: probability of success
+-- expect:                   0.65
+-- expect: 	Chi-squared test for given probabilities
+-- expect: data:  x
+-- expect: X-squared = 10, df = 2, p-value = 0.006738
+-- expect: 	Pearson's product-moment correlation
+-- expect: data:  x and y
+-- expect: t = -0.59073, df = 8, p-value = 0.571
+-- expect: alternative hypothesis: true correlation is not equal to 0
+-- expect: 95 percent confidence interval:
+-- expect:  -0.7389492 0.4880008
+-- expect: sample estimates:
+-- expect:        cor
+-- expect: -0.2044419
+-- expect: 	Wilcoxon rank sum test with continuity correction
+-- expect: data:  x and y
+-- expect: W = 5.5, p-value = 0.0008689
+-- expect: alternative hypothesis: true location shift is not equal to 0
+-- expect:             Df    Sum Sq   Mean Sq   F value     Pr(>F)
+-- expect: group        2        26        13        13   0.006592
+-- expect: Residuals    6         6         1
+-- expect: == lm(after ~ before)
+-- expect: Residuals:
+-- expect:      Min       1Q   Median       3Q      Max
+-- expect: -0.54638 -0.34058 -0.01232  0.26848  0.57826
+-- expect: Coefficients:
+-- expect:              Estimate Std. Error t value   Pr(>|t|)
+-- expect: (Intercept)    7.6145     1.8069   4.214   0.002939
+-- expect: x1           -0.18841    0.31894 -0.5907      0.571
+-- expect: Residual standard error: 0.4189 on 8 degrees of freedom
+-- expect: Multiple R-squared:  0.0418,	Adjusted R-squared:  -0.07798
+-- expect: F-statistic: 0.349 on 1 and 8 DF,  p-value: 0.571
+-- expect: == prcomp
+-- expect: Standard deviations (1, .., p=2):
+-- expect: [1] 0.4648818 0.3719266
+-- expect: Rotation (n x k) = (2 x 2):
+-- expect:             PC1        PC2
+-- expect: [1,]  0.8280672  0.5606288
+-- expect: [2,] -0.5606288  0.8280672
+import Leeai.RStat
+open Leeai Leeai.RStat
+
+/-! A tour of `Leeai.RStat`, R's statistics API in Lee (after leanai's `sci/rstat` demo). Each line shows
+the R call it stands for. -/
+
+def before : Array Float := #[5.1, 4.9, 6.2, 5.8, 6.0, 5.5, 5.3, 6.1, 5.7, 5.9]
+def after : Array Float := #[6.5, 6.8, 5.9, 7.1, 6.4, 6.9, 6.2, 7.0, 6.6, 6.1]
+
+def showF (label r : String) (v : Float) : IO Unit :=
+  IO.println (padRight label 22 ++ " = " ++ padLeft (fmt v 6) 12 ++ "    # R: " ++ r)
+
+def showN (label r : String) (v : Nat) : IO Unit :=
+  IO.println (padRight label 22 ++ " = " ++ padLeft (toString v) 12 ++ "    # R: " ++ r)
+
+/-- Prints R-style output without its blank lines (so that every line can be an `-- expect:` line). -/
+def out (s : String) : IO Unit := do
+  for l in s.splitOn "\n" do
+    if l != "" then IO.println l
+
+def showTest (r : Except String HTest) : IO Unit :=
+  match r with
+  | .ok h => out (toString h)
+  | .error e => IO.println ("error: " ++ e)
+
+def main : IO Unit := do
+  IO.println "== descriptive statistics"
+  showF "mean" "mean(before)" (mean before)
+  showF "sd" "sd(before)" (sd before)
+  showF "median" "median(before)" (median before)
+  showF "quantile 0.25" "quantile(before, 0.25)" (quantile before 0.25)
+  showF "cor" "cor(before, after)" (cor before after)
+  IO.println "summary(before):"
+  out (toString (summary before))
+  IO.println "== distributions"
+  showF "pnorm 1.96" "pnorm(1.96)" (pnorm 1.96 {})
+  showF "pnorm upper" "pnorm(1.96, lower.tail = FALSE)" (pnorm 1.96 { lowerTail := false })
+  showF "qnorm 0.975" "qnorm(0.975, mean = 10, sd = 2)" (qnorm 0.975 { mean := 10.0, sd := 2.0 })
+  showF "pt" "pt(1.5, 7)" (pt 1.5 7.0 {})
+  showF "qt" "qt(0.975, 9)" (qt 0.975 9.0 {})
+  showF "dexp" "dexp(0.5, rate = 2)" (dexp 0.5 { rate := 2.0 })
+  showF "qgamma" "qgamma(0.7, shape = 3, scale = 2)" (qgamma 0.7 3.0 { scale := 2.0 })
+  showF "qbeta" "qbeta(0.3, 2, 5)" (qbeta 0.3 2.0 5.0 {})
+  showF "qchisq" "qchisq(0.95, 5)" (qchisq 0.95 5.0 {})
+  showF "pf upper" "pf(3, 4, 7, lower.tail = FALSE)" (pF 3.0 4.0 7.0 { lowerTail := false })
+  showF "dbinom" "dbinom(3, 10, 0.3)" (dbinom 3 10 0.3 {})
+  showN "qbinom" "qbinom(0.7, 10, 0.3)" (qbinom 0.7 10 0.3 {})
+  showF "ppois" "ppois(3, 2.5)" (ppois 3 2.5 {})
+  showN "qpois" "qpois(0.8, 4.2)" (qpois 0.8 4.2 {})
+  showF "dhyper" "dhyper(2, 8, 4, 5)" (dhyper 2 8 4 5 {})
+  IO.println "== random numbers (seeded like R's set.seed(1), but leeai's own generator)"
+  let g := setSeed 1
+  let (z, g) := rnorm 10000 {} g
+  showF "rnorm mean" "mean(rnorm(10000))" (mean z)
+  showF "rnorm sd" "sd(rnorm(10000))" (sd z)
+  let (x, g) := rgamma 10000 3.0 { scale := 2.0 } g
+  showF "rgamma mean" "mean(rgamma(10000, 3, scale = 2))" (mean x)
+  let (k, _) := rpois 10000 4.2 g
+  showF "rpois mean" "mean(rpois(10000, 4.2))" (mean (k.map (fun v => v.toFloat)))
+  IO.println "== hypothesis tests"
+  showTest (tTest before { y := some after })
+  showTest (tTest before { y := some after, paired := true })
+  showTest (binomTest 65 100 {})
+  showTest (chisqTest #[10.0, 20.0, 30.0] {})
+  showTest (corTest before after {})
+  showTest (wilcoxTest before { y := some after })
+  match aov #[#[1.0, 2.0, 3.0], #[2.0, 3.0, 4.0], #[5.0, 6.0, 7.0]] with
+  | .ok a => out (toString a)
+  | .error e => IO.println e
+  IO.println "== lm(after ~ before)"
+  match lm (before.map (fun v => #[v])) after with
+  | .ok m => out (toString m)
+  | .error e => IO.println e
+  IO.println "== prcomp"
+  match prcomp ((Array.range 10).map (fun i => #[before.getD i 0.0, after.getD i 0.0])) {} with
+  | .ok p => out (toString p)
+  | .error e => IO.println e

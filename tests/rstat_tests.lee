@@ -1,0 +1,254 @@
+-- rstat: hypothesis tests (statistic, parameters, p-value, interval), lm, prcomp, mahalanobis, R-style
+-- printed htest / summary / aov output, and the r* generators. Numbers from scipy 1.18 / numpy, with R's
+-- choices (exact Wilcoxon and KS p-values only without ties, limiting KS distribution otherwise).
+-- expect: t1 40.810804 9.000000 0.000000 5.336819 5.963181
+-- expect: t1mu 1.083473 9.000000 0.306770 5.336819 5.963181
+-- expect: t1less 40.810804 9.000000 1.000000 5.903783
+-- expect: t1greater 3.250418 9.000000 0.004995 5.396217
+-- expect: welch -4.780446 17.881215 0.000152 -1.295723 -0.504277
+-- expect: pooled90 -4.780446 18.000000 0.000150 -1.226467 -0.573533
+-- expect: paired -4.357106 9.000000 0.001831 -1.367269 -0.432731
+-- expect: pairedgreater -4.357106 9.000000 0.999084 -1.278646
+-- expect: binom 65.000000 100.000000 0.003518 0.548151 0.742706
+-- expect: binomless 0.107087 0.343664
+-- expect: binom2 0.035112
+-- expect: prop 34.810000 0.000000 0.705677 0.870752
+-- expect: propnc 0.468750 0.493563 0.453411 0.665861
+-- expect: chisq 10.000000 2.000000 0.006738
+-- expect: chisqp 0.555556 2.000000 0.757465
+-- expect: chisqyates 0.128000 1.000000 0.720515
+-- expect: chisqind 0.355556 1.000000 0.550985
+-- expect: chisq23 4.075672 2.000000 0.130310
+-- expect: vartest 1.177474 9.000000 9.000000 0.811703 0.292468 4.740505
+-- expect: cortest 2.309401 3.000000 0.104088 -0.279640 0.986196 0.800000
+-- expect: cortestgreater 0.000170 0.791346
+-- expect: spearman 2.000000 0.000033 0.976190
+-- expect: ksexact 0.841345 0.000201
+-- expect: ksasymp 0.841345 0.001686
+-- expect: ksexact12 0.226078 0.501306
+-- expect: ks2exact 0.559524 0.019914
+-- expect: ks2asymp 0.559524 0.034992
+-- expect: wilcoxtied 58.000000 0.132919
+-- expect: wilcoxexact 58.000000 0.135911
+-- expect: wilcoxgreater 0.067956
+-- expect: wilcoxties 8.000000 0.397615
+-- expect: signedexact 40.000000 0.039063
+-- expect: signedgreater 0.019531
+-- expect: signedties 5.000000 1.000000
+-- expect: signedmu 43.000000 0.011719
+-- expect: aov 13.000000 0.006592 26.000000 6.000000
+-- expect: holm 0.040000 0.090000 0.090000 0.025000 0.200000
+-- expect: BH 0.025000 0.050000 0.050000 0.025000 0.200000
+-- expect: BY 0.057083 0.114167 0.114167 0.057083 0.456667
+-- expect: bonferroni 0.050000 0.200000 0.150000 0.025000 1.000000
+-- expect: lm coef 1.060000 1.980000
+-- expect: lm se 0.201990 0.082462
+-- expect: lm t 5.247782 24.011027
+-- expect: lm p 0.013474 0.000158
+-- expect: lm fit 0.260768 0.994823 0.993098 576.529412 0.000158
+-- expect: predict 6.010000 5.616353 6.403647 5.091491 6.928509
+-- expect: lm2 1.690909 2.363636 1.909091 0.997940
+-- expect: prcomp sdev 1.708359 0.130557
+-- expect: prcomp absrot 0.708303 0.705909 0.705909 0.708303
+-- expect: prcomp prop 0.994193 0.005807
+-- expect: prcomp absx0 2.448309 0.030660
+-- expect: prcomp scaled sdev 1.446800 0.855351 0.418501
+-- expect: mahalanobis 5.333333 4.000000 10.333333
+-- expect: |
+-- expect: |	Welch Two Sample t-test
+-- expect: |
+-- expect: |data:  x and y
+-- expect: |t = -4.7804, df = 17.881, p-value = 0.0001523
+-- expect: |alternative hypothesis: true difference in means is not equal to 0
+-- expect: |95 percent confidence interval:
+-- expect: | -1.2957226 -0.5042774
+-- expect: |sample estimates:
+-- expect: |mean of x mean of y
+-- expect: |     5.65      6.55
+-- expect: |
+-- expect: |
+-- expect: |	Exact binomial test
+-- expect: |
+-- expect: |data:  x and n
+-- expect: |number of successes = 65, number of trials = 100, p-value = 0.003518
+-- expect: |alternative hypothesis: true probability of success is not equal to 0.5
+-- expect: |95 percent confidence interval:
+-- expect: | 0.5481506 0.7427062
+-- expect: |sample estimates:
+-- expect: |probability of success
+-- expect: |                  0.65
+-- expect: |
+-- expect: |
+-- expect: |	Exact one-sample Kolmogorov-Smirnov test
+-- expect: |
+-- expect: |data:  x
+-- expect: |D = 0.84134, p-value = 0.000201
+-- expect: |alternative hypothesis: two-sided
+-- expect: |
+-- expect: |   Min. 1st Qu.  Median    Mean 3rd Qu.    Max.
+-- expect: |  4.900   5.350   5.750   5.650   5.975   6.200
+-- expect: |            Df    Sum Sq   Mean Sq   F value     Pr(>F)
+-- expect: |group        2        26        13        13   0.006592
+-- expect: |Residuals    6         6         1
+-- expect: true
+-- expect: [true, true, true, true, true, true, true, true, true, true, true]
+-- expect: [true, true, true, true, true, true, true]
+import Leeai.RStat
+open Leeai Leeai.RStat
+
+def before : Array Float := #[5.1, 4.9, 6.2, 5.8, 6.0, 5.5, 5.3, 6.1, 5.7, 5.9]
+def after : Array Float := #[6.5, 6.8, 5.9, 7.1, 6.4, 6.9, 6.2, 7.0, 6.6, 6.1]
+
+def L (name : String) (vs : List Float) : IO Unit :=
+  IO.println (name ++ " " ++ " ".intercalate (vs.map (fun v => fmt v 6)))
+
+def ciLo (h : HTest) : Float := (h.confInt.getD (0.0, 0.0)).1
+def ciHi (h : HTest) : Float := (h.confInt.getD (0.0, 0.0)).2
+
+/-- statistic, parameters, p-value and the interval of a test. -/
+def H (name : String) (r : Except String HTest) (ci : Bool) : IO Unit :=
+  match r with
+  | .ok h => L name ([h.statistic] ++ h.parameters.map (·.2) ++ [h.pValue] ++ (if ci then [ciLo h, ciHi h] else []))
+  | .error e => IO.println (name ++ " error " ++ e)
+
+/-- Selected fields of a test. -/
+def S (name : String) (r : Except String HTest) (f : HTest → List Float) : IO Unit :=
+  match r with
+  | .ok h => L name (f h)
+  | .error e => IO.println (name ++ " error " ++ e)
+
+def x5 : Array Float := #[1.0, 2.0, 3.0, 4.0, 5.0]
+def y5 : Array Float := #[2.0, 1.0, 4.0, 3.0, 5.0]
+def xc : Array Float := #[4.2, 5.1, 3.9, 6.0, 5.5, 4.8, 6.3, 5.0]
+def yc : Array Float := #[2.1, 2.9, 2.0, 3.8, 3.1, 2.2, 3.5, 2.6]
+def xk : Array Float := #[0.61, 0.29, 0.06, 0.59, -1.73, -0.74, 0.51, -0.56, 0.39, 1.64, 0.05, -0.06]
+def yk : Array Float := #[2.20, 1.66, 1.38, 0.20, 0.36, 0.00, 0.96, 1.56, 0.44, 1.50, -0.30, 0.66, 2.31, 3.29]
+def xw : Array Float := #[1.83, 0.50, 1.62, 2.48, 1.68, 1.88, 1.55, 3.06, 1.30]
+def yw : Array Float := #[0.878, 0.647, 0.598, 2.05, 1.06, 1.29, 1.06, 3.14, 1.29]
+def pn : Float → Float := fun q => pnorm q {}
+
+/-- A printed result, each line behind `|` (keeps blank lines and tabs visible in `-- expect:`). -/
+def P (s : String) : IO Unit := do
+  for l in s.splitOn "\n" do
+    IO.println ("|" ++ l)
+
+def PT (r : Except String HTest) : IO Unit :=
+  match r with
+  | .ok h => P (toString h)
+  | .error e => IO.println e
+
+/-- Whether `x` is within `tol` of `y`. -/
+def near (x y tol : Float) : Bool := decide (Float.abs (x - y) < tol)
+
+def main : IO Unit := do
+  H "t1" (tTest before {}) true
+  H "t1mu" (tTest before { mu := 5.5 }) true
+  S "t1less" (tTest before { alternative := .less }) (fun h => [h.statistic, h.parameter, h.pValue, ciHi h])
+  S "t1greater" (tTest before { mu := 5.2, alternative := .greater }) (fun h => [h.statistic, h.parameter, h.pValue, ciLo h])
+  H "welch" (tTest before { y := some after }) true
+  H "pooled90" (tTest before { y := some after, varEqual := true, confLevel := 0.9 }) true
+  H "paired" (tTest before { y := some after, paired := true }) true
+  S "pairedgreater" (tTest before { y := some after, paired := true, alternative := .greater })
+    (fun h => [h.statistic, h.parameter, h.pValue, ciLo h])
+  H "binom" (binomTest 65 100 {}) true
+  S "binomless" (binomTest 3 20 { p := 0.3, alternative := .less }) (fun h => [h.pValue, ciHi h])
+  S "binom2" (binomTest 7 9 { p := 0.4 }) (fun h => [h.pValue])
+  S "prop" (propTest 80 100 {}) (fun h => [h.statistic, h.pValue, ciLo h, ciHi h])
+  S "propnc" (propTest 45 80 { p := 0.6, correct := false }) (fun h => [h.statistic, h.pValue, ciLo h, ciHi h])
+  H "chisq" (chisqTest #[10.0, 20.0, 30.0] {}) false
+  H "chisqp" (chisqTest #[10.0, 20.0, 30.0] { p := some #[0.2, 0.3, 0.5] }) false
+  H "chisqyates" (chisqTestMatrix #[#[10.0, 20.0], #[20.0, 30.0]] {}) false
+  H "chisqind" (chisqTestMatrix #[#[10.0, 20.0], #[20.0, 30.0]] { correct := false }) false
+  H "chisq23" (chisqTestMatrix #[#[12.0, 5.0, 9.0], #[7.0, 11.0, 14.0]] {}) false
+  H "vartest" (varTest before after {}) true
+  S "cortest" (corTest x5 y5 {}) (fun h => [h.statistic, h.parameter, h.pValue, ciLo h, ciHi h,
+    (h.estimate.headD ("", 0.0)).2])
+  S "cortestgreater" (corTest xc yc { alternative := .greater }) (fun h => [h.pValue, ciLo h])
+  S "spearman" (corTest xc yc { method := .spearman }) (fun h => [h.statistic, h.pValue, (h.estimate.headD ("", 0.0)).2])
+  H "ksexact" (ksTest x5 pn {}) false
+  H "ksasymp" (ksTest x5 pn { exact := some false }) false
+  H "ksexact12" (ksTest xk pn {}) false
+  H "ks2exact" (ksTest2 xk yk {}) false
+  H "ks2asymp" (ksTest2 xk yk { exact := some false }) false
+  H "wilcoxtied" (wilcoxTest xw { y := some yw }) false
+  let yw2 : Array Float := #[0.878, 0.647, 0.598, 2.05, 1.06, 1.29, 1.07, 3.14, 1.28]
+  H "wilcoxexact" (wilcoxTest xw { y := some yw2 }) false
+  S "wilcoxgreater" (wilcoxTest xw { y := some yw2, alternative := .greater }) (fun h => [h.pValue])
+  H "wilcoxties" (wilcoxTest x5 { y := some #[2.0, 3.0, 4.0, 5.0, 6.0] }) false
+  H "signedexact" (wilcoxTest xw { y := some yw, paired := true }) false
+  S "signedgreater" (wilcoxTest xw { y := some yw, paired := true, alternative := .greater }) (fun h => [h.pValue])
+  H "signedties" (wilcoxTest x5 { y := some y5, paired := true }) false
+  H "signedmu" (wilcoxTest xw { mu := 1.0 }) false
+  match aov #[#[1.0, 2.0, 3.0], #[2.0, 3.0, 4.0], #[5.0, 6.0, 7.0]] with
+  | .ok a => L "aov" [a.fStat, a.pValue, a.ssBetween, a.ssWithin]
+  | .error e => IO.println e
+  let pv : Array Float := #[0.01, 0.04, 0.03, 0.005, 0.2]
+  L "holm" (pAdjust pv {}).toList
+  L "BH" (pAdjust pv { method := "BH" }).toList
+  L "BY" (pAdjust pv { method := "BY" }).toList
+  L "bonferroni" (pAdjust pv { method := "bonferroni" }).toList
+  match lm (#[0.0, 1.0, 2.0, 3.0, 4.0].map (fun v => #[v])) #[1.1, 2.9, 5.3, 6.7, 9.1] with
+  | .ok m => do
+    L "lm coef" (coef m).toList
+    L "lm se" m.stdErrors.toList
+    L "lm t" m.tValues.toList
+    L "lm p" m.pValues.toList
+    L "lm fit" [m.sigma, m.rSquared, m.adjRSquared, m.fStatistic, m.fPValue]
+    let c := (predict m #[#[2.5]] { interval := .confidence }).getD 0 (0.0, 0.0, 0.0)
+    let p := (predict m #[#[2.5]] { interval := .prediction }).getD 0 (0.0, 0.0, 0.0)
+    L "predict" [c.1, c.2.1, c.2.2, p.2.1, p.2.2]
+  | .error e => IO.println e
+  match lm #[#[1.0, 1.0], #[2.0, 1.0], #[3.0, 2.0], #[4.0, 2.0], #[5.0, 4.0]] #[6.0, 8.0, 13.0, 15.0, 21.0] with
+  | .ok m => L "lm2" ((coef m).toList ++ [m.rSquared])
+  | .error e => IO.println e
+  let Xp : Array (Array Float) := #[#[1.0, 1.0], #[2.0, 2.0], #[3.0, 3.0], #[4.0, 4.0], #[1.2, 1.4],
+    #[2.8, 2.6], #[3.5, 3.9], #[4.2, 4.1]]
+  match prcomp Xp {} with
+  | .ok pc => do
+    L "prcomp sdev" pc.sdev.toList
+    L "prcomp absrot" ((pc.rotation.toList.map (·.toList)).flatten.map Float.abs)
+    L "prcomp prop" pc.proportionVar.toList
+    L "prcomp absx0" ((pc.x.getD 0 #[]).toList.map Float.abs)
+  | .error e => IO.println e
+  let Xq : Array (Array Float) := #[#[2.0, 1.0, 0.5], #[1.0, 3.0, 1.0], #[4.0, 2.0, 2.5], #[3.0, 5.0, 1.5],
+    #[5.0, 4.0, 3.0], #[2.5, 2.0, 0.0]]
+  match prcomp Xq { scale := true } with
+  | .ok pc => L "prcomp scaled sdev" pc.sdev.toList
+  | .error e => IO.println e
+  L "mahalanobis" (mahalanobis #[#[2.0, 2.0], #[1.0, -1.0], #[0.5, 3.0]] #[0.0, 0.0] #[#[1.0, 0.5], #[0.5, 1.0]]).toList
+  -- printed as R prints them
+  PT (tTest before { y := some after })
+  PT (binomTest 65 100 {})
+  PT (ksTest x5 pn {})
+  P (toString (summary before))
+  match aov #[#[1.0, 2.0, 3.0], #[2.0, 3.0, 4.0], #[5.0, 6.0, 7.0]] with
+  | .ok a => P (toString a)
+  | .error e => IO.println e
+  -- random numbers: reproducible from the seed, with the right moments
+  let g := setSeed 2027
+  let (a, _) := rnorm 5 {} g
+  let (b, _) := rnorm 5 {} g
+  IO.println (toString (a.toList == b.toList && a.size == 5))
+  let (z, g) := rnorm 2000 { mean := 1.0, sd := 2.0 } g
+  let (e, g) := rexp 2000 { rate := 0.5 } g
+  let (gm, g) := rgamma 2000 3.0 { scale := 2.0 } g
+  let (gs, g) := rgamma 2000 0.5 {} g
+  let (bt, g) := rbeta 2000 2.0 5.0 g
+  let (ch, g) := rchisq 2000 4.0 g
+  let (tt, g) := rt 2000 10.0 g
+  let (u, g) := runif 2000 { min := -1.0, max := 3.0 } g
+  let (wb, g) := rweibull 2000 2.0 { scale := 3.0 } g
+  let (ps, g) := rpois 2000 4.2 g
+  let (bn, g) := rbinom 2000 10 0.3 g
+  let (nb, g) := rnbinom 2000 5 0.3 g
+  let (ge, g) := rgeom 2000 0.25 g
+  let (hy, g) := rhyper 2000 8 4 5 g
+  let (mn, g) := rmultinom 1 1000 #[0.5, 0.3, 0.2] g
+  let (sm, _) := sample #[1, 2, 3, 4, 5, 6] 6 {} g
+  let nf := fun (xs : Array Nat) => xs.map (fun k => k.toFloat)
+  IO.println (toString [near (mean z) 1.0 0.15, near (sd z) 2.0 0.15, near (mean e) 2.0 0.15, near (mean gm) 6.0 0.25,
+    near (var gm) 12.0 1.5, near (mean gs) 0.5 0.06, near (mean bt) (2.0 / 7.0) 0.02, near (mean ch) 4.0 0.2,
+    near (var tt) 1.25 0.2, near (mean u) 1.0 0.1, near (mean wb) 2.6587 0.1])
+  IO.println (toString [near (mean (nf ps)) 4.2 0.15, near (mean (nf bn)) 3.0 0.1, near (mean (nf nb)) (5.0 * 0.7 / 0.3) 0.5,
+    near (mean (nf ge)) 3.0 0.25, near (mean (nf hy)) (5.0 * 8.0 / 12.0) 0.1,
+    ((mn.getD 0 #[]).foldl (· + ·) 0) == 1000, (sm.qsort (fun i j => i < j)).toList == [1, 2, 3, 4, 5, 6]])

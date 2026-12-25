@@ -1,0 +1,570 @@
+/-! Hypothesis tests with R's names and printed output (`HTest`): `binomTest` (R's `binom.test`),
+`propTest` (`prop.test`, one sample), `chisqTest` / `chisqTestMatrix` (`chisq.test` on counts or on a
+contingency table), `varTest` (`var.test`), `corTest` (`cor.test`, Pearson or Spearman), `ksTest` /
+`ksTest2` (`ks.test`, one and two samples), `wilcoxTest` (`wilcox.test`: rank sum, signed rank, paired),
+`aov` (one-way analysis of variance) and `pAdjust` (`p.adjust`). -/
+import Leeai.RStat.Htest
+namespace Leeai.RStat
+
+/-! ## Exact binomial test -/
+
+/-- Options of `binomTest` (R's `binom.test(x, n, p = 0.5, alternative, conf.level)`). -/
+structure BinomTestOpts where
+  p : Float := 0.5
+  alternative : Alt := .twoSided
+  confLevel : Float := 0.95
+
+/-- R's `binom.test(x, n)`: the exact binomial test, with the Clopper–Pearson interval. -/
+def binomTest (x n : Nat) (o : BinomTestOpts) : Except String HTest :=
+  if n == 0 then .error "'n' must be a positive integer"
+  else if x > n then .error "'x' must be at most 'n'"
+  else
+    let p := o.p
+    let pval : Float :=
+      match o.alternative with
+      | .less => pbinom x n p {}
+      | .greater => if x == 0 then 1.0 else pbinom (x - 1) n p { lowerTail := false }
+      | .twoSided =>
+        let d := dbinom x n p {}
+        let m := n.toFloat * p
+        let relErr := 1.0 + 1e-7
+        if x.toFloat == m then 1.0
+        else if x.toFloat < m then
+          let lo := (Float.ceil m).toNat
+          let y := (List.range (n + 1 - lo)).foldl (fun acc i =>
+            if dbinom (lo + i) n p {} <= d * relErr then acc + 1 else acc) 0
+          Float.min 1.0 (pbinom x n p {} + (if y == 0 then 0.0 else pbinom (n - y) n p { lowerTail := false }))
+        else
+          let y := (List.range ((Float.floor m).toNat + 1)).foldl (fun acc i =>
+            if dbinom i n p {} <= d * relErr then acc + 1 else acc) 0
+          Float.min 1.0 ((if y == 0 then 0.0 else pbinom (y - 1) n p {}) + pbinom (x - 1) n p { lowerTail := false })
+    let pL := fun (a : Float) => if x == 0 then 0.0 else qbeta a x.toFloat (n - x + 1).toFloat {}
+    let pU := fun (a : Float) => if x == n then 1.0 else qbeta (1.0 - a) (x + 1).toFloat (n - x).toFloat {}
+    let ci : Float × Float := match o.alternative with
+      | .twoSided => (pL ((1.0 - o.confLevel) / 2.0), pU ((1.0 - o.confLevel) / 2.0))
+      | .less => (0.0, pU (1.0 - o.confLevel))
+      | .greater => (pL (1.0 - o.confLevel), 1.0)
+    .ok { method := "Exact binomial test", dataName := "x and n", statName := "number of successes",
+          statistic := x.toFloat, parameters := [("number of trials", n.toFloat)], pValue := pval,
+          confInt := some ci, confLevel := o.confLevel,
+          estimate := [("probability of success", x.toFloat / n.toFloat)],
+          nullName := "probability of success", nullValue := p, alternative := o.alternative }
+
+/-! ## One-sample proportion test -/
+
+/-- Options of `propTest` (R's `prop.test(x, n, p = 0.5, alternative, conf.level, correct = TRUE)`). -/
+structure PropTestOpts where
+  p : Float := 0.5
+  alternative : Alt := .twoSided
+  confLevel : Float := 0.95
+  correct : Bool := true
+
+/-- R's `prop.test(x, n)` for one proportion: the chi-squared test with Yates' continuity correction
+(unless `correct := false`) and the Wilson score interval (with the same correction), as R computes them. -/
+def propTest (x n : Nat) (o : PropTestOpts) : Except String HTest :=
+  if n == 0 then .error "elements of 'n' must be positive"
+  else if x > n then .error "elements of 'x' must not be greater than those of 'n'"
+  else
+    let nf := n.toFloat
+    let xf := x.toFloat
+    let p := o.p
+    let est := xf / nf
+    let yates := Float.min (if o.correct then 0.5 else 0.0) (Float.abs (xf - nf * p))
+    let z := qnormStd (match o.alternative with
+      | .twoSided => (1.0 + o.confLevel) / 2.0
+      | _ => o.confLevel)
+    let z22n := z * z / (2.0 * nf)
+    let pc := est + yates / nf
+    let pu :=
+      if pc >= 1.0 then 1.0
+      else (pc + z22n + z * Float.sqrt (pc * (1.0 - pc) / nf + z22n / (2.0 * nf))) / (1.0 + 2.0 * z22n)
+    let pc2 := est - yates / nf
+    let pl :=
+      if pc2 <= 0.0 then 0.0
+      else (pc2 + z22n - z * Float.sqrt (pc2 * (1.0 - pc2) / nf + z22n / (2.0 * nf))) / (1.0 + 2.0 * z22n)
+    let ci : Float × Float := match o.alternative with
+      | .twoSided => (Float.max pl 0.0, Float.min pu 1.0)
+      | .less => (0.0, Float.min pu 1.0)
+      | .greater => (Float.max pl 0.0, 1.0)
+    let dev := Float.abs (xf - nf * p) - yates
+    let stat := dev * dev / (nf * p) + dev * dev / (nf * (1.0 - p))
+    let zs := (if est > p then 1.0 else if est < p then -1.0 else 0.0) * Float.sqrt stat
+    let pval := match o.alternative with
+      | .twoSided => pchisq stat 1.0 { lowerTail := false }
+      | .less => pnorm zs {}
+      | .greater => pnorm zs { lowerTail := false }
+    .ok { method := "1-sample proportions test " ++ (if yates > 0.0 then "with" else "without")
+            ++ " continuity correction",
+          dataName := "x out of n, null probability p", statName := "X-squared", statistic := stat,
+          parameters := [("df", 1.0)], pValue := pval, confInt := some ci, confLevel := o.confLevel,
+          estimate := [("p", est)], nullName := "p", nullValue := p, alternative := o.alternative }
+
+/-! ## Chi-squared tests -/
+
+/-- Options of `chisqTest` (R's `chisq.test(x, p)`; `p` is rescaled to sum to 1). -/
+structure ChisqTestOpts where
+  p : Option (Array Float) := none
+
+/-- R's `chisq.test(x, p)`: the goodness-of-fit test of counts `x` against probabilities `p`
+(uniform by default). -/
+def chisqTest (x : Array Float) (o : ChisqTestOpts) : Except String HTest :=
+  let total := sum x
+  if x.size < 2 then .error "'x' must at least have 2 elements"
+  else if total <= 0.0 then .error "at least one entry of 'x' must be positive"
+  else
+    let ps := match o.p with
+      | none => x.map (fun _ => 1.0 / x.size.toFloat)
+      | some ps => ps.map (fun q => q / sum ps)
+    if ps.size != x.size then .error "'x' and 'p' must have the same number of elements"
+    else
+      let stat := (Array.range x.size).foldl (fun acc i =>
+        let e := total * ps.getD i 0.0
+        let d := x.getD i 0.0 - e
+        acc + d * d / e) 0.0
+      let df := (x.size - 1).toFloat
+      .ok { method := "Chi-squared test for given probabilities", statName := "X-squared",
+            statistic := stat, parameters := [("df", df)], pValue := pchisq stat df { lowerTail := false } }
+
+/-- Options of `chisqTestMatrix` (R's `correct`: Yates' correction on a 2 × 2 table). -/
+structure ChisqMatrixOpts where
+  correct : Bool := true
+
+/-- R's `chisq.test(m)` on a contingency table given by rows: Pearson's test of independence, with
+Yates' continuity correction on a 2 × 2 table unless `correct := false`. -/
+def chisqTestMatrix (m : Array (Array Float)) (o : ChisqMatrixOpts) : Except String HTest :=
+  let r := m.size
+  let c := (m.getD 0 #[]).size
+  if r < 2 || c < 2 then .error "'x' must at least have 2 rows and columns"
+  else if !m.all (fun row => row.size == c) then .error "rows of different lengths"
+  else
+    let rs := m.map sum
+    let cs := (Array.range c).map (fun j => sum (column m j))
+    let total := sum rs
+    let cells := (List.range (r * c)).map (fun k =>
+      let i := k / c
+      let j := k % c
+      ((m.getD i #[]).getD j 0.0, rs.getD i 0.0 * cs.getD j 0.0 / total))
+    let yates :=
+      if o.correct && r == 2 && c == 2 then
+        cells.foldl (fun acc (oe : Float × Float) => Float.min acc (Float.abs (oe.1 - oe.2))) 0.5
+      else 0.0
+    let stat := cells.foldl (fun acc (oe : Float × Float) =>
+      let d := Float.abs (oe.1 - oe.2) - yates
+      acc + d * d / oe.2) 0.0
+    let df := ((r - 1) * (c - 1)).toFloat
+    .ok { method := "Pearson's Chi-squared test" ++ (if yates > 0.0 then " with Yates' continuity correction" else ""),
+          statName := "X-squared", statistic := stat, parameters := [("df", df)],
+          pValue := pchisq stat df { lowerTail := false } }
+
+/-! ## F test of two variances -/
+
+/-- Options of `varTest` (R's `var.test(x, y, ratio = 1, alternative, conf.level)`). -/
+structure VarTestOpts where
+  ratio : Float := 1.0
+  alternative : Alt := .twoSided
+  confLevel : Float := 0.95
+
+/-- R's `var.test(x, y)`: the F test comparing two variances. -/
+def varTest (x y : Array Float) (o : VarTestOpts) : Except String HTest :=
+  if x.size < 2 then .error "not enough 'x' observations"
+  else if y.size < 2 then .error "not enough 'y' observations"
+  else
+    let dfx := (x.size - 1).toFloat
+    let dfy := (y.size - 1).toFloat
+    let est := var x / var y
+    let stat := est / o.ratio
+    let pl := pF stat dfx dfy {}
+    let pval := match o.alternative with
+      | .twoSided => 2.0 * Float.min pl (pF stat dfx dfy { lowerTail := false })
+      | .less => pl
+      | .greater => pF stat dfx dfy { lowerTail := false }
+    let b := (1.0 - o.confLevel) / 2.0
+    let ci : Float × Float := match o.alternative with
+      | .twoSided => (est / qF (1.0 - b) dfx dfy {}, est / qF b dfx dfy {})
+      | .less => (0.0, est / qF (1.0 - o.confLevel) dfx dfy {})
+      | .greater => (est / qF o.confLevel dfx dfy {}, inf)
+    .ok { method := "F test to compare two variances", dataName := "x and y", statName := "F",
+          statistic := stat, parameters := [("num df", dfx), ("denom df", dfy)], pValue := pval,
+          confInt := some ci, confLevel := o.confLevel, estimate := [("ratio of variances", est)],
+          nullName := "ratio of variances", nullValue := o.ratio, alternative := o.alternative }
+
+/-! ## Correlation tests -/
+
+/-- R's `method` of `cor.test`. -/
+inductive CorMethod where
+  | pearson
+  | spearman
+  deriving Repr, BEq, Inhabited
+
+/-- Options of `corTest` (R's `cor.test(x, y, alternative, method, conf.level)`). -/
+structure CorTestOpts where
+  alternative : Alt := .twoSided
+  method : CorMethod := .pearson
+  confLevel : Float := 0.95
+
+/-- R's `cor.test(x, y)`: Pearson's product-moment correlation (t test, Fisher-z interval), or with
+`method := .spearman` Spearman's rho (statistic S, p-value from the t approximation). -/
+def corTest (x y : Array Float) (o : CorTestOpts) : Except String HTest :=
+  if x.size != y.size then .error "'x' and 'y' must have the same length"
+  else if x.size < 3 then .error "not enough finite observations"
+  else
+    let n := x.size.toFloat
+    let df := n - 2.0
+    let pFromT := fun (t : Float) => match o.alternative with
+      | .twoSided => 2.0 * Float.min (pt t df {}) (pt t df { lowerTail := false })
+      | .less => pt t df {}
+      | .greater => pt t df { lowerTail := false }
+    match o.method with
+    | .pearson =>
+      let r := cor x y
+      let t := Float.sqrt df * r / Float.sqrt (1.0 - r * r)
+      let ci : Option (Float × Float) :=
+        if x.size <= 3 then none
+        else
+          let z := 0.5 * Float.log ((1.0 + r) / (1.0 - r))
+          let sigma := 1.0 / Float.sqrt (n - 3.0)
+          let tanh := fun (v : Float) => (Float.exp (2.0 * v) - 1.0) / (Float.exp (2.0 * v) + 1.0)
+          some (match o.alternative with
+            | .twoSided =>
+              let q := qnormStd ((1.0 + o.confLevel) / 2.0)
+              (tanh (z - sigma * q), tanh (z + sigma * q))
+            | .less => (-1.0, tanh (z + sigma * qnormStd o.confLevel))
+            | .greater => (tanh (z - sigma * qnormStd o.confLevel), 1.0))
+      .ok { method := "Pearson's product-moment correlation", dataName := "x and y", statName := "t",
+            statistic := t, parameters := [("df", df)], pValue := pFromT t, confInt := ci,
+            confLevel := o.confLevel, estimate := [("cor", r)], nullName := "correlation",
+            alternative := o.alternative }
+    | .spearman =>
+      let rho := cor (rank x) (rank y)
+      let s := (n * n * n - n) * (1.0 - rho) / 6.0
+      let t := rho / Float.sqrt ((1.0 - rho * rho) / df)
+      .ok { method := "Spearman's rank correlation rho", dataName := "x and y", statName := "S",
+            statistic := s, pValue := pFromT t, estimate := [("rho", rho)], nullName := "rho",
+            alternative := o.alternative }
+
+/-! ## Kolmogorov–Smirnov tests -/
+
+/-- `P(Dₙ > t/√n)` in the limit: Kolmogorov's distribution, `2 Σ (-1)^(k-1) exp(-2 k² t²)`. -/
+def kolmogorovSF (t : Float) : Float :=
+  if t <= 0.0 then 1.0
+  else
+    let s := (List.range 100).foldl (fun acc k =>
+      let kf := (k + 1).toFloat
+      let term := Float.exp (-2.0 * kf * kf * t * t)
+      if k % 2 == 0 then acc + term else acc - term) 0.0
+    Float.min 1.0 (Float.max 0.0 (2.0 * s))
+
+/-- The product of two `m × m` row-major matrices. -/
+def matMulSq (m : Nat) (a b : Array Float) : Array Float :=
+  (Array.range (m * m)).map (fun t =>
+    let i := t / m
+    let j := t % m
+    (List.range m).foldl (fun acc k => acc + a.getD (i * m + k) 0.0 * b.getD (k * m + j) 0.0) 0.0)
+
+/-- The matrix `H` of Marsaglia, Tsang and Wang for `k`, `m = 2k - 1` and `h`. -/
+def mtwMatrix (m : Nat) (h : Float) : Array Float :=
+  let c := 2.0 * h - 1.0
+  (Array.range (m * m)).map (fun t =>
+    let i := t / m
+    let j := t % m
+    if i + 1 < j then 0.0
+    else
+      let v0 := 1.0
+      let v1 := if j == 0 then v0 - Float.pow h (i + 1).toFloat else v0
+      let v2 := if i + 1 == m then v1 - Float.pow h (m - j).toFloat else v1
+      let v3 := if i + 1 == m && j == 0 && c > 0.0 then v2 + Float.pow c m.toFloat else v2
+      (List.range (i + 1 - j)).foldl (fun v g => v / (g + 1).toFloat) v3)
+
+/-- A matrix with a decimal exponent kept aside, rescaled when its centre exceeds 1e140. -/
+def renorm (mid : Nat) (ae : Array Float × Float) : Array Float × Float :=
+  if ae.1.getD mid 0.0 > 1e140 then (ae.1.map (fun v => v * 1e-140), ae.2 + 140.0) else ae
+
+/-- `H ^ n` as a matrix and a decimal exponent (binary powering). -/
+def mtwPower (m : Nat) (hm : Array Float) (n : Nat) : Array Float × Float := Id.run do
+  let mid := (m / 2) * m + m / 2
+  let mut res : Array Float × Float := ((Array.range (m * m)).map (fun t => if t % m == t / m then 1.0 else 0.0), 0.0)
+  let mut base : Array Float × Float := (hm, 0.0)
+  let mut e := n
+  for _ in List.range 64 do
+    if e == 0 then break
+    if e % 2 == 1 then res := renorm mid (matMulSq m res.1 base.1, res.2 + base.2)
+    e := e / 2
+    base := renorm mid (matMulSq m base.1 base.1, 2.0 * base.2)
+  return res
+
+/-- `P(Dₙ < d)` for the one-sample two-sided statistic, exactly (Marsaglia, Tsang and Wang 2003, as R's
+`pkolmogorov1x`). -/
+def pKolmogorovExact (n : Nat) (d : Float) : Float :=
+  let nd := n.toFloat * d
+  let k := (Float.floor nd).toNat + 1
+  let m := 2 * k - 1
+  let q := mtwPower m (mtwMatrix m (k.toFloat - nd)) n
+  let se := (List.range n).foldl (fun (acc : Float × Float) i =>
+    let s := acc.1 * (i + 1).toFloat / n.toFloat
+    if s < 1e-140 then (s * 1e140, acc.2 - 140.0) else (s, acc.2)) (q.1.getD ((k - 1) * m + (k - 1)) 0.0, q.2)
+  se.1 * Float.pow 10.0 se.2
+
+/-- `P(D < d)` for the two-sample statistic with sample sizes `m`, `n` and no ties, exactly (R's
+`psmirnov2x`). -/
+def pSmirnovExact (d : Float) (m0 n0 : Nat) : Float := Id.run do
+  let m := Nat.min m0 n0
+  let n := Nat.max m0 n0
+  let md := m.toFloat
+  let nd := n.toFloat
+  let q := (0.5 + Float.floor (d * md * nd - 1e-7)) / (md * nd)
+  let mut u := (Array.range (n + 1)).map (fun j => if j.toFloat / nd > q then 0.0 else 1.0)
+  for i0 in List.range m do
+    let i := i0 + 1
+    let w := i.toFloat / (i + n).toFloat
+    u := u.set! 0 (if i.toFloat / md > q then 0.0 else w * u.getD 0 0.0)
+    for j0 in List.range n do
+      let j := j0 + 1
+      let v :=
+        if Float.abs (i.toFloat / md - j.toFloat / nd) > q then 0.0
+        else w * u.getD j 0.0 + u.getD (j - 1) 0.0
+      u := u.set! j v
+  return u.getD n 0.0
+
+/-- Whether a vector has repeated values. -/
+def hasTies (x : Array Float) : Bool := (table x).any (fun vc => vc.2 > 1)
+
+/-- Options of the Kolmogorov–Smirnov tests: R's `exact` (`none`: exact when R would be, without ties). -/
+structure KsTestOpts where
+  exact : Option Bool := none
+
+/-- R's `ks.test(x, cdf)`: the one-sample two-sided Kolmogorov–Smirnov test against the distribution
+function `cdf` (`ksTest x (fun q => pnorm q {}) {}` is `ks.test(x, "pnorm")`); exact for `n < 100`
+without ties, as R. -/
+def ksTest (x : Array Float) (cdf : Float → Float) (o : KsTestOpts) : Except String HTest :=
+  if x.size == 0 then .error "not enough 'x' data" else
+  let xs := sort x
+  let n := xs.size
+  let nf := n.toFloat
+  let d := (List.range n).foldl (fun acc i =>
+    let f := cdf (xs.getD i 0.0)
+    Float.max acc (Float.max (f - i.toFloat / nf) ((i + 1).toFloat / nf - f))) 0.0
+  let exact := o.exact.getD (n < 100 && !hasTies x)
+  let pval := if exact then 1.0 - pKolmogorovExact n d else kolmogorovSF (Float.sqrt nf * d)
+  .ok { method := (if exact then "Exact" else "Asymptotic") ++ " one-sample Kolmogorov-Smirnov test",
+        statName := "D", statistic := d, pValue := Float.min 1.0 (Float.max 0.0 pval), altText := "two-sided" }
+
+/-- R's `ks.test(x, y)`: the two-sample two-sided Kolmogorov–Smirnov test; exact when
+`m n < 10000` and there are no ties, as R. -/
+def ksTest2 (x y : Array Float) (o : KsTestOpts) : Except String HTest :=
+  if x.size == 0 then .error "not enough 'x' data"
+  else if y.size == 0 then .error "not enough 'y' data"
+  else
+    let xs := sort x
+    let ys := sort y
+    let n1 := xs.size.toFloat
+    let n2 := ys.size.toFloat
+    -- the largest |F1 - F2| over the pooled values
+    let d := (sort (x ++ y)).foldl (fun acc v =>
+      let f1 := (xs.filter (fun a => a <= v)).size.toFloat / n1
+      let f2 := (ys.filter (fun a => a <= v)).size.toFloat / n2
+      Float.max acc (Float.abs (f1 - f2))) 0.0
+    let exact := o.exact.getD (x.size * y.size < 10000 && !hasTies (x ++ y))
+    let pval :=
+      if exact then 1.0 - pSmirnovExact d x.size y.size
+      else kolmogorovSF (Float.sqrt (n1 * n2 / (n1 + n2)) * d)
+    .ok { method := (if exact then "Exact" else "Asymptotic") ++ " two-sample Kolmogorov-Smirnov test",
+          dataName := "x and y", statName := "D", statistic := d,
+          pValue := Float.min 1.0 (Float.max 0.0 pval), altText := "two-sided" }
+
+/-! ## Wilcoxon tests -/
+
+/-- The number of subsets of `{1, …, n}` with each sum `0 … n(n+1)/2` (the signed-rank distribution). -/
+def signrankCounts (n : Nat) : Array Float := Id.run do
+  let top := n * (n + 1) / 2
+  let mut c := (Array.range (top + 1)).map (fun s => if s == 0 then 1.0 else 0.0)
+  for i0 in List.range n do
+    let i := i0 + 1
+    for s0 in List.range (top + 1 - i) do
+      let s := top - s0
+      c := c.set! s (c.getD s 0.0 + c.getD (s - i) 0.0)
+  return c
+
+/-- The number of ways to get each rank-sum statistic `W = 0 … m n` (the rank-sum distribution). -/
+def wilcoxCounts (m n : Nat) : Array Float := Id.run do
+  let nn := m + n
+  let top := nn * (nn + 1) / 2
+  -- dp[j][r]: subsets of size j with rank sum r, as one flat array
+  let w := top + 1
+  let mut dp := (Array.range ((m + 1) * w)).map (fun t => if t == 0 then 1.0 else 0.0)
+  for i0 in List.range nn do
+    let i := i0 + 1
+    for j0 in List.range (Nat.min i m) do
+      let j := Nat.min i m - j0
+      for r0 in List.range (top + 1 - i) do
+        let r := top - r0
+        dp := dp.set! (j * w + r) (dp.getD (j * w + r) 0.0 + dp.getD ((j - 1) * w + r - i) 0.0)
+  let off := m * (m + 1) / 2
+  return (Array.range (m * n + 1)).map (fun u => dp.getD (m * w + off + u) 0.0)
+
+/-- `P(X ≤ q)` and `P(X ≥ q)` from counts. -/
+def countTails (c : Array Float) (q : Nat) : Float × Float :=
+  let tot := sum c
+  let lo := (List.range (Nat.min (q + 1) c.size)).foldl (fun acc i => acc + c.getD i 0.0) 0.0
+  let hi := (List.range c.size).foldl (fun acc i => if i >= q then acc + c.getD i 0.0 else acc) 0.0
+  (lo / tot, hi / tot)
+
+/-- Options of `wilcoxTest` (R's `wilcox.test(x, y = NULL, alternative, mu, paired, exact, correct)`). -/
+structure WilcoxTestOpts where
+  y : Option (Array Float) := none
+  alternative : Alt := .twoSided
+  mu : Float := 0.0
+  paired : Bool := false
+  exact : Option Bool := none
+  correct : Bool := true
+
+/-- The normal-approximation p-value of a centred statistic `z` with standard deviation `sigma`. -/
+def wilcoxNormalP (z sigma : Float) (alt : Alt) (correct : Bool) : Float :=
+  let corr := if !correct then 0.0 else match alt with
+    | .twoSided => if z > 0.0 then 0.5 else if z < 0.0 then -0.5 else 0.0
+    | .greater => 0.5
+    | .less => -0.5
+  let zz := (z - corr) / sigma
+  match alt with
+  | .less => pnorm zz {}
+  | .greater => pnorm zz { lowerTail := false }
+  | .twoSided => 2.0 * Float.min (pnorm zz {}) (pnorm zz { lowerTail := false })
+
+/-- The sum over `(value, count)` of `count³ - count` (the tie correction). -/
+def tieSum (x : Array Float) : Float :=
+  (table x).foldl (fun acc vc => let t := vc.2.toFloat; acc + t * t * t - t) 0.0
+
+/-- An exact p-value from the two tails at the observed statistic. -/
+def exactP (tails : Float × Float) (alt : Alt) : Float :=
+  match alt with
+  | .less => tails.1
+  | .greater => tails.2
+  | .twoSided => Float.min 1.0 (2.0 * Float.min tails.1 tails.2)
+
+/-- R's `wilcox.test`: the signed-rank test of `x` (or, with `paired := true`, of `x - y`), or the rank-sum
+(Mann–Whitney) test of `x` and `y`. Exact for fewer than 50 observations without ties (or zeros), as R;
+otherwise the normal approximation with tie and continuity corrections. -/
+def wilcoxTest (x : Array Float) (o : WilcoxTestOpts) : Except String HTest :=
+  let signed := fun (d0 : Array Float) (dataName nullName : String) =>
+    let d := (d0.map (fun v => v - o.mu)).filter (fun v => v != 0.0)
+    let zeroes := d.size != d0.size
+    let n := d.size
+    if n == 0 then (Except.error "not enough (non-missing) 'x' observations" : Except String HTest) else
+    let ad := d.map Float.abs
+    let r := rank ad
+    let v := (List.range n).foldl (fun acc i => if d.getD i 0.0 > 0.0 then acc + r.getD i 0.0 else acc) 0.0
+    let ties := hasTies ad
+    let exact := o.exact.getD (n < 50) && !ties && !zeroes
+    let nf := n.toFloat
+    let pval :=
+      if exact then exactP (countTails (signrankCounts n) v.toNat) o.alternative
+      else wilcoxNormalP (v - nf * (nf + 1.0) / 4.0)
+      (Float.sqrt (nf * (nf + 1.0) * (2.0 * nf + 1.0) / 24.0 - tieSum ad / 48.0)) o.alternative o.correct
+    .ok { method := "Wilcoxon signed rank " ++ (if exact then "exact test"
+            else if o.correct then "test with continuity correction" else "test"),
+          dataName := dataName, statName := "V", statistic := v, pValue := pval,
+          nullName := nullName, nullValue := o.mu, alternative := o.alternative }
+  match o.y with
+  | none => signed x "x" "location"
+  | some y =>
+    if o.paired then
+      if x.size != y.size then .error "'x' and 'y' must have the same length"
+      else signed ((Array.range x.size).map (fun i => x.getD i 0.0 - y.getD i 0.0)) "x and y" "location shift"
+    else if x.size == 0 then .error "not enough (non-missing) 'x' observations"
+    else if y.size == 0 then .error "not enough 'y' observations"
+    else
+      let xs := x.map (fun v => v - o.mu)
+      let all := xs ++ y
+      let r := rank all
+      let nx := x.size.toFloat
+      let ny := y.size.toFloat
+      let w := (List.range x.size).foldl (fun acc i => acc + r.getD i 0.0) 0.0 - nx * (nx + 1.0) / 2.0
+      let exact := o.exact.getD (x.size < 50 && y.size < 50) && !hasTies all
+      let pval :=
+        if exact then exactP (countTails (wilcoxCounts x.size y.size) w.toNat) o.alternative
+        else wilcoxNormalP (w - nx * ny / 2.0)
+        (Float.sqrt (nx * ny / 12.0 * ((nx + ny + 1.0) - tieSum all / ((nx + ny) * (nx + ny - 1.0)))))
+        o.alternative o.correct
+      .ok { method := "Wilcoxon rank sum " ++ (if exact then "exact test"
+              else if o.correct then "test with continuity correction" else "test"),
+            dataName := "x and y", statName := "W", statistic := w, pValue := pval,
+            nullName := "location shift", nullValue := o.mu, alternative := o.alternative }
+
+/-! ## One-way analysis of variance -/
+
+/-- The result of a one-way analysis of variance (its ANOVA table). -/
+structure AovResult where
+  dfBetween : Nat
+  dfWithin : Nat
+  ssBetween : Float
+  ssWithin : Float
+  msBetween : Float
+  msWithin : Float
+  fStat : Float
+  pValue : Float
+
+/-- The ANOVA table, laid out like R's `summary(aov(…))` (without significance stars). -/
+def AovResult.format (a : AovResult) : String :=
+  let row1 := padRight "group" 11 ++ padLeft (toString a.dfBetween) 3 ++ padLeft (fmtR a.ssBetween 5) 10
+    ++ padLeft (fmtR a.msBetween 5) 10 ++ padLeft (fmtR a.fStat 5) 10 ++ padLeft (fmtPval a.pValue) 11
+  let row2 := padRight "Residuals" 11 ++ padLeft (toString a.dfWithin) 3 ++ padLeft (fmtR a.ssWithin 5) 10
+    ++ padLeft (fmtR a.msWithin 5) 10
+  "\n".intercalate [padRight "" 11 ++ padLeft "Df" 3 ++ padLeft "Sum Sq" 10 ++ padLeft "Mean Sq" 10
+    ++ padLeft "F value" 10 ++ padLeft "Pr(>F)" 11, row1, row2]
+
+instance : ToString AovResult := ⟨AovResult.format⟩
+
+/-- R's `aov(y ~ group)` (one way), given the observations of each group. -/
+def aov (groups : Array (Array Float)) : Except String AovResult :=
+  let nTot := groups.foldl (fun acc g => acc + g.size) 0
+  if groups.size < 2 then .error "aov: need at least 2 groups"
+  else if groups.any (fun g => g.size == 0) then .error "aov: an empty group"
+  else if nTot <= groups.size then .error "aov: no residual degrees of freedom"
+  else
+    let grand := groups.foldl (fun acc g => acc + sum g) 0.0 / nTot.toFloat
+    let ssb := groups.foldl (fun acc g => let m := mean g; acc + g.size.toFloat * (m - grand) * (m - grand)) 0.0
+    let ssw := groups.foldl (fun acc g => let m := mean g; acc + g.foldl (fun a v => a + (v - m) * (v - m)) 0.0) 0.0
+    let dfb := groups.size - 1
+    let dfw := nTot - groups.size
+    let msb := ssb / dfb.toFloat
+    let msw := ssw / dfw.toFloat
+    let f := msb / msw
+    .ok { dfBetween := dfb, dfWithin := dfw, ssBetween := ssb, ssWithin := ssw, msBetween := msb,
+          msWithin := msw, fStat := f, pValue := pF f dfb.toFloat dfw.toFloat { lowerTail := false } }
+
+/-! ## Multiple comparisons -/
+
+/-- Options of `pAdjust`: R's `method`, one of `"holm"` (default), `"bonferroni"`, `"hochberg"`, `"BH"`
+(or `"fdr"`), `"BY"`, `"none"`. -/
+structure PAdjustOpts where
+  method : String := "holm"
+
+/-- R's `p.adjust(p, method)`. -/
+def pAdjust (p : Array Float) (o : PAdjustOpts) : Array Float := Id.run do
+  let n := p.size
+  let nf := n.toFloat
+  let ord := (Array.range n).qsort (fun i j => p.getD i 0.0 < p.getD j 0.0)
+  let mut out := Array.mkArray n 0.0
+  if o.method == "bonferroni" then
+    return p.map (fun v => Float.min 1.0 (v * nf))
+  if o.method == "holm" then
+    -- cumulative maximum of (n - i) p_(i) in increasing order
+    let mut run := 0.0
+    for i in List.range n do
+      let k := ord.getD i 0
+      run := Float.max run ((nf - i.toFloat) * p.getD k 0.0)
+      out := out.set! k (Float.min 1.0 run)
+    return out
+  if o.method == "hochberg" || o.method == "BH" || o.method == "fdr" || o.method == "BY" then
+    let q := if o.method == "BY" then (List.range n).foldl (fun acc i => acc + 1.0 / (i + 1).toFloat) 0.0 else 1.0
+    -- cumulative minimum from the largest p down
+    let mut run := 1.0 / 0.0
+    for i0 in List.range n do
+      let i := n - 1 - i0
+      let k := ord.getD i 0
+      let f := if o.method == "hochberg" then nf - i.toFloat else q * nf / (i + 1).toFloat
+      run := Float.min run (f * p.getD k 0.0)
+      out := out.set! k (Float.min 1.0 run)
+    return out
+  return p
+
+end Leeai.RStat

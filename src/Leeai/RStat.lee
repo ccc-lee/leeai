@@ -1,4 +1,21 @@
-/-! leeai.rstat: statistics with R's API (after leanai's `sci/rstat`): function names, arguments and output
-formats follow R (`mean`, `sd`, `quantile`, `dnorm`/`pnorm`/`qnorm`/`rnorm`, `tTest` for `t.test`, …).
-Data are `Array Float`, R's numeric vectors. -/
+/-! leeai.rstat: statistics with R's API (after leanai's `sci/rstat`): function names, argument names and
+printed output follow R. R's optional named arguments are the fields of a trailing options structure
+(`pnorm 1.96 { lowerTail := false }` is `pnorm(1.96, lower.tail = FALSE)`, `{}` takes R's defaults);
+dotted names become camelCase (`t.test` is `tTest`). Data are `Array Float`, R's numeric vectors;
+matrices are `Array (Array Float)` of rows.
+
+- `Special`: `gamma`, `lgamma`, `beta`, `lbeta`, `choose`, `lchoose`, `factorial`, `log1p`, `expm1`;
+- `Format`: R-style number formatting (`fmtR`, `fmtPval`, …);
+- `Descriptive`: `mean`, `var`, `sd`, `median`, `quantile`, `summary`, `cor`, `rank`, `table`, `covMatrix`, …;
+- `Dist`: `d*`/`p*`/`q*`/`r*` for 17 distributions (random numbers from `Leeai.Rng`, `setSeed`), `sample`;
+- `Htest`, `Tests`: `tTest`, `binomTest`, `propTest`, `chisqTest`, `chisqTestMatrix`, `varTest`, `corTest`,
+  `ksTest`, `ksTest2`, `wilcoxTest`, `aov`, `pAdjust`;
+- `Lm`: `lm`, `coef`, `vcov`, `predict`; `Multivar`: `prcomp`, `mahalanobis`. -/
+import Leeai.RStat.Special
+import Leeai.RStat.Format
 import Leeai.RStat.Descriptive
+import Leeai.RStat.Dist
+import Leeai.RStat.Htest
+import Leeai.RStat.Tests
+import Leeai.RStat.Lm
+import Leeai.RStat.Multivar

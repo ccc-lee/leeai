@@ -1,10 +1,218 @@
-/-! Descriptive statistics (R's `sum`, `mean`, …). -/
+/-! Descriptive statistics with R's names: `sum`, `mean`, `var`, `sd`, `median`, `quantile` (type 7),
+`summary`, `cor`, `rank`, `table`, … Data are `Array Float`, R's numeric vectors; a matrix is an
+`Array (Array Float)` of rows (one observation per row). -/
+import Leeai.RStat.Format
 namespace Leeai.RStat
+
+/-- R's `length`. -/
+def length (x : Array Float) : Nat := x.size
 
 /-- R's `sum`. -/
 def sum (x : Array Float) : Float := x.foldl (· + ·) 0.0
 
-/-- R's `mean`. -/
-def mean (x : Array Float) : Float := sum x / x.size.toFloat
+/-- R's `prod`. -/
+def prod (x : Array Float) : Float := x.foldl (· * ·) 1.0
+
+/-- R's `mean` (`NaN` for an empty vector). -/
+def mean (x : Array Float) : Float := if x.size == 0 then 0.0 / 0.0 else sum x / x.size.toFloat
+
+/-- R's `weighted.mean(x, w)`. -/
+def weightedMean (x w : Array Float) : Float :=
+  let sw := sum w
+  (Array.range x.size).foldl (fun acc i => acc + x.getD i 0.0 * w.getD i 0.0) 0.0 / sw
+
+/-- R's `var`: the sample variance (divided by `n - 1`). -/
+def var (x : Array Float) : Float :=
+  if x.size < 2 then 0.0 / 0.0
+  else
+    let m := mean x
+    x.foldl (fun acc v => acc + (v - m) * (v - m)) 0.0 / (x.size - 1).toFloat
+
+/-- R's `sd`: the sample standard deviation. -/
+def sd (x : Array Float) : Float := Float.sqrt (var x)
+
+/-- R's `min`. -/
+def min (x : Array Float) : Float := x.foldl (fun a b => if b < a then b else a) (x.getD 0 (0.0 / 0.0))
+
+/-- R's `max`. -/
+def max (x : Array Float) : Float := x.foldl (fun a b => if b > a then b else a) (x.getD 0 (0.0 / 0.0))
+
+/-- R's `range`: `(min, max)`. -/
+def range (x : Array Float) : Float × Float := (min x, max x)
+
+/-- R's `sort` (increasing). -/
+def sort (x : Array Float) : Array Float := x.qsort (fun a b => a < b)
+
+/-- R's `rev`. -/
+def rev (x : Array Float) : Array Float := x.reverse
+
+/-- R's `cumsum`. -/
+def cumsum (x : Array Float) : Array Float :=
+  (x.foldl (fun (acc : Array Float × Float) v => (acc.1.push (acc.2 + v), acc.2 + v)) (Array.empty, 0.0)).1
+
+/-- R's `cumprod`. -/
+def cumprod (x : Array Float) : Array Float :=
+  (x.foldl (fun (acc : Array Float × Float) v => (acc.1.push (acc.2 * v), acc.2 * v)) (Array.empty, 1.0)).1
+
+/-- R's `diff` (lag 1). -/
+def diff (x : Array Float) : Array Float :=
+  (Array.range (x.size - 1)).map (fun i => x.getD (i + 1) 0.0 - x.getD i 0.0)
+
+/-- R's `median`. -/
+def median (x : Array Float) : Float :=
+  let s := sort x
+  let n := s.size
+  if n == 0 then 0.0 / 0.0
+  else if n % 2 == 1 then s.getD (n / 2) 0.0
+  else (s.getD (n / 2 - 1) 0.0 + s.getD (n / 2) 0.0) / 2.0
+
+/-- The type-7 quantile of an already sorted vector. -/
+def quantileSorted (s : Array Float) (p : Float) : Float :=
+  let n := s.size
+  if n == 0 then 0.0 / 0.0
+  else
+    let h := (n - 1).toFloat * p
+    let lo := Float.floor h
+    let loI := lo.toNat
+    let hiI := Nat.min (loI + 1) (n - 1)
+    s.getD loI 0.0 + (h - lo) * (s.getD hiI 0.0 - s.getD loI 0.0)
+
+/-- R's `quantile(x, p)` with R's default `type = 7` (linear interpolation between order statistics). -/
+def quantile (x : Array Float) (p : Float) : Float := quantileSorted (sort x) p
+
+/-- R's `quantile(x, probs)` for several probabilities. -/
+def quantiles (x : Array Float) (probs : Array Float) : Array Float :=
+  let s := sort x
+  probs.map (quantileSorted s)
+
+/-- R's `fivenum`: Tukey's five-number summary (minimum, lower hinge, median, upper hinge, maximum). -/
+def fivenum (x : Array Float) : Array Float :=
+  let s := sort x
+  let n := s.size
+  if n == 0 then #[] else
+  let n4 := Float.floor ((n + 3).toFloat / 2.0) / 2.0
+  let d : Array Float := #[1.0, n4, (n + 1).toFloat / 2.0, (n + 1).toFloat - n4, n.toFloat]
+  d.map (fun t =>
+    0.5 * (s.getD ((Float.floor t).toNat - 1) 0.0 + s.getD ((Float.ceil t).toNat - 1) 0.0))
+
+/-- R's `IQR` (type-7 quantiles). -/
+def IQR (x : Array Float) : Float := quantile x 0.75 - quantile x 0.25
+
+/-- R's `mad`: the median absolute deviation, scaled by 1.4826 (consistent for the normal sd). -/
+def mad (x : Array Float) : Float :=
+  let med := median x
+  1.4826 * median (x.map (fun v => Float.abs (v - med)))
+
+/-- R's `cov(x, y)`: the sample covariance. -/
+def cov (x y : Array Float) : Float :=
+  if x.size != y.size || x.size < 2 then 0.0 / 0.0
+  else
+    let mx := mean x
+    let my := mean y
+    (Array.range x.size).foldl (fun acc i => acc + (x.getD i 0.0 - mx) * (y.getD i 0.0 - my)) 0.0
+      / (x.size - 1).toFloat
+
+/-- R's `cor(x, y)`: Pearson's correlation. -/
+def cor (x y : Array Float) : Float := cov x y / (sd x * sd y)
+
+/-- R's `rank`: ranks with ties averaged. -/
+def rank (x : Array Float) : Array Float := Id.run do
+  let n := x.size
+  let ord := (Array.range n).qsort (fun i j => x.getD i 0.0 < x.getD j 0.0)
+  let mut ranks := Array.mkArray n 0.0
+  let mut s := 0
+  for i in List.range n do
+    let v := x.getD (ord.getD i 0) 0.0
+    if i + 1 == n || x.getD (ord.getD (i + 1) 0) 0.0 != v then
+      let r := (s + i).toFloat / 2.0 + 1.0
+      for k in List.range (i + 1 - s) do
+        ranks := ranks.set! (ord.getD (s + k) 0) r
+      s := i + 1
+  return ranks
+
+/-- Skewness `g1 = m3 / m2^(3/2)` (moment version, as `e1071::skewness(type = 1)`). -/
+def skewness (x : Array Float) : Float :=
+  if x.size < 3 then 0.0 / 0.0 else
+    let m := mean x
+    let n := x.size.toFloat
+    let m2 := x.foldl (fun acc v => acc + (v - m) * (v - m)) 0.0 / n
+    let m3 := x.foldl (fun acc v => acc + (v - m) * (v - m) * (v - m)) 0.0 / n
+    if m2 == 0.0 then 0.0 / 0.0 else m3 / Float.pow m2 1.5
+
+/-- Excess kurtosis `g2 = m4 / m2² - 3` (moment version, as `e1071::kurtosis(type = 1)`). -/
+def kurtosis (x : Array Float) : Float :=
+  if x.size < 4 then 0.0 / 0.0 else
+    let m := mean x
+    let n := x.size.toFloat
+    let m2 := x.foldl (fun acc v => acc + (v - m) * (v - m)) 0.0 / n
+    let m4 := x.foldl (fun acc v => acc + (v - m) * (v - m) * (v - m) * (v - m)) 0.0 / n
+    if m2 == 0.0 then 0.0 / 0.0 else m4 / (m2 * m2) - 3.0
+
+/-- R's `table(x)`: the distinct values in increasing order with their counts. -/
+def table (x : Array Float) : Array (Float × Nat) :=
+  (sort x).foldl (fun (out : Array (Float × Nat)) v =>
+    match out.back? with
+    | some (u, c) => if u == v then out.pop.push (u, c + 1) else out.push (v, 1)
+    | none => out.push (v, 1)) Array.empty
+
+/-- R's `scale(x)` for one vector: centred and divided by the sample standard deviation. -/
+def scale (x : Array Float) : Array Float :=
+  let m := mean x
+  let s := sd x
+  x.map (fun v => (v - m) / s)
+
+/-- Column `j` of a matrix given by rows. -/
+def column (X : Array (Array Float)) (j : Nat) : Array Float := X.map (fun row => row.getD j 0.0)
+
+/-- R's `cov(X)`: the covariance matrix of the columns (one observation per row, divided by `n - 1`). -/
+def covMatrix (X : Array (Array Float)) : Except String (Array (Array Float)) :=
+  if X.size < 2 then .error "covMatrix: need at least 2 observations"
+  else
+    let p := (X.getD 0 #[]).size
+    if !X.all (fun row => row.size == p) then .error "covMatrix: rows of different lengths"
+    else
+      let cols := (Array.range p).map (column X)
+      .ok ((Array.range p).map (fun j => (Array.range p).map (fun k =>
+        cov (cols.getD j #[]) (cols.getD k #[]))))
+
+/-- R's `cor(X)`: the correlation matrix of the columns (`NaN` for a constant column). -/
+def corMatrix (X : Array (Array Float)) : Except String (Array (Array Float)) :=
+  match covMatrix X with
+  | .error e => .error e
+  | .ok c =>
+    let sds := (Array.range c.size).map (fun j => Float.sqrt ((c.getD j #[]).getD j 0.0))
+    .ok ((Array.range c.size).map (fun j => (Array.range c.size).map (fun k =>
+      (c.getD j #[]).getD k 0.0 / (sds.getD j 0.0 * sds.getD k 0.0))))
+
+/-- The result of `summary(x)`: R's six-number summary. -/
+structure Summary where
+  min : Float
+  q1 : Float
+  median : Float
+  mean : Float
+  q3 : Float
+  max : Float
+
+/-- R's `summary(x)` for a numeric vector: Min., 1st Qu., Median, Mean, 3rd Qu., Max. -/
+def summary (x : Array Float) : Summary :=
+  let s := sort x
+  { min := s.getD 0 (0.0 / 0.0), q1 := quantileSorted s 0.25, median := quantileSorted s 0.5,
+    mean := mean x, q3 := quantileSorted s 0.75, max := s.back?.getD (0.0 / 0.0) }
+
+/-- R's `zapsmall(x, digits)`: rounds to `digits` significant digits of the largest magnitude. -/
+def zapsmall (x : Array Float) (digits : Nat) : Array Float :=
+  let mx := x.foldl (fun acc v => if v.isNaN then acc else Float.max acc (Float.abs v)) 0.0
+  if mx == 0.0 then x else
+  let e := Float.ceil (Float.log10 mx)
+  let d := Float.max 0.0 (digits.toFloat - e)
+  let f := Float.pow 10.0 d
+  x.map (fun v => Float.round (v * f) / f)
+
+/-- `summary(x)` printed as R prints it (4 significant digits, one common format). -/
+def Summary.format (s : Summary) : String :=
+  let vals := zapsmall #[s.min, s.q1, s.median, s.mean, s.q3, s.max] 5
+  namedVector #["Min.", "1st Qu.", "Median", "Mean", "3rd Qu.", "Max."] (fmtCommon vals 4)
+
+instance : ToString Summary := ⟨Summary.format⟩
 
 end Leeai.RStat

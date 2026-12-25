@@ -1,0 +1,84 @@
+/-! Multivariate statistics: R's `prcomp` (principal components through the symmetric eigendecomposition
+of the covariance matrix, `Leeai.Linalg.eigh`) and `mahalanobis`. -/
+import Leeai.Linalg
+import Leeai.RStat.Descriptive
+namespace Leeai.RStat
+
+/-- R's `prcomp` object. `rotation` is by rows (one row per variable, one column per component, R's
+`rotation`); `x` holds the scores (one row per observation). Each component's sign is chosen so that its
+largest loading is positive (R's signs depend on its SVD routine). -/
+structure PCA where
+  sdev : Array Float
+  rotation : Array (Array Float)
+  center : Array Float
+  scale : Array Float
+  x : Array (Array Float)
+
+/-- Options of `prcomp` (R's `center = TRUE`, `scale. = FALSE`). -/
+structure PrcompOpts where
+  center : Bool := true
+  scale : Bool := false
+
+/-- R's `prcomp(X)`: principal components of the columns of `X` (one observation per row). -/
+def prcomp (X : Array (Array Float)) (o : PrcompOpts) : Except String PCA :=
+  let n := X.size
+  let p := (X.getD 0 #[]).size
+  if n < 2 then .error "prcomp: need at least 2 observations"
+  else if !X.all (fun row => row.size == p) then .error "prcomp: rows of different lengths"
+  else
+    let cols := (Array.range p).map (column X)
+    let ctr := cols.map (fun c => if o.center then mean c else 0.0)
+    let scl := cols.map (fun c => if o.scale then sd c else 1.0)
+    let z := X.map (fun row => (Array.range p).map (fun j =>
+      (row.getD j 0.0 - ctr.getD j 0.0) / scl.getD j 1.0))
+    -- the cross-product matrix / (n - 1): the covariance matrix when centred
+    let c := (Array.range (p * p)).map (fun t =>
+      z.foldl (fun acc row => acc + row.getD (t / p) 0.0 * row.getD (t % p) 0.0) 0.0 / (n - 1).toFloat)
+    let ev := Linalg.eigh (Tensor.ofArray [p, p] c)
+    let vals := ev.1.data
+    let vecs := ev.2.data
+    -- components in decreasing order of variance, largest loading positive
+    let comp := fun (k : Nat) => p - 1 - k
+    let sign := fun (k : Nat) =>
+      let col := (Array.range p).map (fun i => vecs.getD (i * p + comp k) 0.0)
+      let big := col.foldl (fun acc v => if Float.abs v > Float.abs acc then v else acc) 0.0
+      if big < 0.0 then -1.0 else 1.0
+    let rot := (Array.range p).map (fun i => (Array.range p).map (fun k => sign k * vecs.getD (i * p + comp k) 0.0))
+    .ok { sdev := (Array.range p).map (fun k => Float.sqrt (Float.max 0.0 (vals.getD (comp k) 0.0))),
+          rotation := rot, center := ctr, scale := scl,
+          x := z.map (fun row => (Array.range p).map (fun k =>
+            (List.range p).foldl (fun acc i => acc + row.getD i 0.0 * (rot.getD i #[]).getD k 0.0) 0.0)) }
+
+/-- The proportion of variance of each component (R's `summary(prcomp(…))$importance[2, ]`). -/
+def PCA.proportionVar (pc : PCA) : Array Float :=
+  let tot := pc.sdev.foldl (fun acc s => acc + s * s) 0.0
+  pc.sdev.map (fun s => s * s / tot)
+
+/-- `prcomp` printed like R's `print.prcomp`. -/
+def PCA.format (pc : PCA) : String :=
+  let p := pc.sdev.size
+  let names := (Array.range p).map (fun k => "PC" ++ toString (k + 1))
+  let colStr := (Array.range p).map (fun k => fmtCommon (pc.rotation.map (fun row => row.getD k 0.0)) 7)
+  let w := (names.toList ++ (colStr.toList.map (·.toList)).flatten).foldl (fun acc s => Nat.max acc s.length) 0
+  let rowLabel := fun (i : Nat) => "[" ++ toString (i + 1) ++ ",]"
+  let lw := (rowLabel p).length
+  let header := padLeft "" lw ++ String.join (names.toList.map (fun s => " " ++ padLeft s w))
+  let rows := (List.range p).map (fun i =>
+    padRight (rowLabel i) lw ++ String.join ((List.range p).map (fun k => " " ++ padLeft ((colStr.getD k #[]).getD i "") w)))
+  "\n".intercalate (["Standard deviations (1, .., p=" ++ toString p ++ "):",
+    "[1] " ++ " ".intercalate (fmtCommon pc.sdev 7).toList, "",
+    "Rotation (n x k) = (" ++ toString p ++ " x " ++ toString p ++ "):", header] ++ rows)
+
+instance : ToString PCA := ⟨PCA.format⟩
+
+/-- R's `mahalanobis(x, center, cov)`: the squared Mahalanobis distance `(x - μ)ᵀ Σ⁻¹ (x - μ)` of each row of
+`x`. -/
+def mahalanobis (x : Array (Array Float)) (center : Array Float) (cov : Array (Array Float)) : Array Float :=
+  let p := center.size
+  let inv := (Linalg.inv (Tensor.ofArray [p, p] ((Array.range (p * p)).map (fun t =>
+    (cov.getD (t / p) #[]).getD (t % p) 0.0)))).data
+  x.map (fun row =>
+    let d := (Array.range p).map (fun i => row.getD i 0.0 - center.getD i 0.0)
+    (List.range (p * p)).foldl (fun acc t => acc + d.getD (t / p) 0.0 * inv.getD t 0.0 * d.getD (t % p) 0.0) 0.0)
+
+end Leeai.RStat

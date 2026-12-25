@@ -1,0 +1,144 @@
+/-! Number formatting in R's style: fixed decimals, significant digits (`format(x, digits = d)`),
+scientific notation and `format.pval`, used by the printed htest / lm / aov output. -/
+namespace Leeai.RStat
+
+/-- `10 ^ k` as a `Float`. -/
+def pow10 (k : Nat) : Float := Float.pow 10.0 k.toFloat
+
+/-- `s` right-aligned in a field of width `w`. -/
+def padLeft (s : String) (w : Nat) : String := String.replicate (w - s.length) ' ' ++ s
+
+/-- `s` left-aligned in a field of width `w`. -/
+def padRight (s : String) (w : Nat) : String := s ++ String.replicate (w - s.length) ' '
+
+/-- `x` with exactly `p` decimals (R's `formatC(x, format = "f", digits = p)`); `NaN`, `Inf`, `-Inf`. -/
+def fmtFixed (x : Float) (p : Nat) : String :=
+  if x.isNaN then "NaN"
+  else if x == 1.0 / 0.0 then "Inf"
+  else if x == -1.0 / 0.0 then "-Inf"
+  else
+    let n := (Float.abs x * pow10 p).round.toNat
+    let base := (10 : Nat) ^ p
+    let ip := n / base
+    let fp := n % base
+    let sign := if x < 0.0 && n != 0 then "-" else ""
+    if p == 0 then sign ++ toString ip
+    else
+      let fs := toString fp
+      sign ++ toString ip ++ "." ++ String.replicate (p - fs.length) '0' ++ fs
+
+/-- The decimal exponent of `|x|` (`floor (log10 |x|)`), `x ≠ 0`, as a sign and a magnitude. -/
+def decExp (x : Float) : Bool × Nat :=
+  let e := Float.floor (Float.log10 (Float.abs x))
+  if e < 0.0 then (true, (-e).toNat) else (false, e.toNat)
+
+/-- The number of decimals that shows `x` with `digits` significant digits (0 when the digits are all
+left of the point). -/
+def sigDecimals (x : Float) (digits : Nat) : Nat :=
+  if x == 0.0 || x.isNaN || x == 1.0 / 0.0 || x == -1.0 / 0.0 then 0
+  else
+    let (neg, e) := decExp x
+    -- decimals = digits - 1 - exponent
+    let p : Nat := if neg then digits - 1 + e else digits - 1 - e
+    let pOk : Bool := neg || e + 1 ≤ digits
+    if !pOk then 0
+    else
+      -- rounding may carry into a new digit (9.9996 → 10.00): one decimal fewer
+      if p > 0 && (Float.abs x * pow10 p).round ≥ pow10 digits then p - 1 else p
+
+/-- `x` with `digits` significant digits (R's `format(x, digits = d)` on one number, before trailing
+zeros are dropped): `fmtSig 3.14159 3 = "3.14"`, `fmtSig 12345.0 3 = "12300"`. -/
+def fmtSig (x : Float) (digits : Nat) : String :=
+  if x.isNaN then "NaN"
+  else if x == 0.0 then "0"
+  else if x == 1.0 / 0.0 || x == -1.0 / 0.0 then fmtFixed x 0
+  else
+    let (neg, e) := decExp x
+    if neg || e + 1 ≤ digits then fmtFixed x (sigDecimals x digits)
+    else
+      let m := pow10 (e + 1 - digits)
+      fmtFixed (Float.round (x / m) * m) 0
+
+/-- Drops trailing zeros after a decimal point (`9.000` → `9`, `5.50` → `5.5`). -/
+def stripZeros (s : String) : String :=
+  if s.toList.contains '.' then
+    let cs : List Char := s.toList.reverse.dropWhile (fun c => c == '0')
+    let cs : List Char := match cs with
+      | '.' :: rest => rest
+      | _ => cs
+    String.mk cs.reverse
+  else s
+
+/-- `digits` significant digits without trailing zeros, as R prints one number. -/
+def fmtNum (x : Float) (digits : Nat) : String := stripZeros (fmtSig x digits)
+
+/-- Scientific notation with `d` decimals and at least two exponent digits (`1.234e-05`). -/
+def fmtSciD (x : Float) (d : Nat) : String :=
+  if x == 0.0 then fmtFixed 0.0 d ++ "e+00" else
+  let (neg, e) := decExp x
+  let mant := if neg then x * pow10 e else x / pow10 e
+  -- rounding the mantissa may give 10.000: move to the next exponent
+  let carry := (Float.abs mant * pow10 d).round ≥ pow10 (d + 1)
+  let (mant, neg, e) :=
+    if carry then
+      if neg then (mant / 10.0, e != 1, if e == 1 then 0 else e - 1) else (mant / 10.0, false, e + 1)
+    else (mant, neg, e)
+  let ds := toString e
+  fmtFixed mant d ++ "e" ++ (if neg then "-" else "+") ++ String.replicate (2 - ds.length) '0' ++ ds
+
+/-- Scientific notation with three decimals (`1.234e-05`). -/
+def fmtSci (x : Float) : String := fmtSciD x 3
+
+/-- `x` as R's `format(x, digits = d)` prints one number: at most `digits` significant digits, trailing
+zeros dropped, and scientific notation when it is narrower than fixed notation (R's `scipen = 0`). -/
+def fmtR (x : Float) (digits : Nat) : String :=
+  if x.isNaN then "NaN"
+  else if x == 0.0 then "0"
+  else if x == 1.0 / 0.0 then "Inf"
+  else if x == -1.0 / 0.0 then "-Inf"
+  else
+    -- the significant digits needed, from the mantissa rounded to `digits` digits
+    let sci := fmtSciD x (digits - 1)
+    let mant := match sci.splitOn "e" with
+      | m :: _ => stripZeros m
+      | [] => sci
+    let expPart := match sci.splitOn "e" with
+      | [_, e] => e
+      | _ => "+00"
+    let nsig := (mant.toList.filter (fun c => c.isDigit)).length
+    let negE := expPart.startsWith "-"
+    let e := (expPart.drop 1).toNat?.getD 0
+    let sign := if x < 0.0 then 1 else 0
+    let fixedW :=
+      if negE then sign + 2 + (e - 1) + nsig
+      else sign + (e + 1) + (if nsig > e + 1 then 1 + (nsig - 1 - e) else 0)
+    let sciW := mant.length + 1 + expPart.length
+    if fixedW <= sciW then
+      if negE then fmtFixed x (e - 1 + nsig)
+      else fmtFixed x (nsig - 1 - e)
+    else mant ++ "e" ++ expPart
+
+/-- A p-value as R's `format.pval(p, digits = 4)` prints it in htest output. -/
+def fmtPval (p : Float) : String :=
+  if p < 2.2e-16 then "< 2.2e-16"
+  else fmtR p 4
+
+/-- A vector of numbers in one common format, as R prints them with `digits` significant digits: each
+number gets the decimals the most demanding one needs (`#[4.9, 5.975]` → `4.900`, `5.975`). -/
+def fmtCommon (xs : Array Float) (digits : Nat) : Array String :=
+  let dec := xs.foldl (fun acc x =>
+    let s := fmtSig x digits
+    let s := stripZeros s
+    let k := match s.splitOn "." with
+      | [_, f] => f.length
+      | _ => 0
+    Nat.max acc k) 0
+  xs.map (fun x => fmtFixed x dec)
+
+/-- A named vector printed as R does: names over values, every column as wide as the widest entry. -/
+def namedVector (names : Array String) (vals : Array String) : String :=
+  let w := (names ++ vals).foldl (fun acc s => Nat.max acc s.length) 0
+  let line := fun (xs : Array String) => " ".intercalate (xs.toList.map (fun s => padLeft s w))
+  line names ++ "\n" ++ line vals
+
+end Leeai.RStat

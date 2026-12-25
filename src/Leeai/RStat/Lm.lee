@@ -1,0 +1,119 @@
+/-! Linear models: R's `lm(y ~ x1 + … + xp)` (with an intercept) given the predictors as rows, with
+`summary.lm`-style inference (standard errors, t tests, R², the F test) and `predict` with confidence or
+prediction intervals. Matrix work goes through `Leeai.Linalg` (`lstsq` by QR, `inv`). -/
+import Leeai.Linalg
+import Leeai.RStat.Htest
+namespace Leeai.RStat
+
+/-- The fitted model, R's `lm` object with its `summary`. Coefficient arrays start with the intercept. -/
+structure LmResult where
+  coefficients : Array Float
+  stdErrors : Array Float
+  tValues : Array Float
+  pValues : Array Float
+  fitted : Array Float
+  residuals : Array Float
+  dfResidual : Nat
+  dfModel : Nat
+  sigma : Float
+  rSquared : Float
+  adjRSquared : Float
+  fStatistic : Float
+  fPValue : Float
+  /-- `(ZᵀZ)⁻¹` (row-major, `(p+1) × (p+1)`), so that `vcov = sigma² (ZᵀZ)⁻¹`. -/
+  xtxInv : Array Float
+
+/-- R's `coef(m)`: the intercept, then the slopes. -/
+def coef (m : LmResult) : Array Float := m.coefficients
+
+/-- R's `vcov(m)`: the coefficients' covariance matrix, by rows. -/
+def vcov (m : LmResult) : Array (Array Float) :=
+  let d := m.coefficients.size
+  (Array.range d).map (fun i => (Array.range d).map (fun j => m.sigma * m.sigma * m.xtxInv.getD (i * d + j) 0.0))
+
+/-- R's `lm(y ~ X)` with an intercept: `X` holds one row of `p` predictors per observation. -/
+def lm (X : Array (Array Float)) (y : Array Float) : Except String LmResult :=
+  let n := X.size
+  let p := (X.getD 0 #[]).size
+  if n == 0 || n != y.size then .error "lm: X and y have different numbers of observations"
+  else if !X.all (fun row => row.size == p) then .error "lm: rows of X of different lengths"
+  else if n <= p + 1 then .error "lm: not enough observations"
+  else
+    let d := p + 1
+    let zData := (Array.range (n * d)).map (fun t =>
+      if t % d == 0 then 1.0 else (X.getD (t / d) #[]).getD (t % d - 1) 0.0)
+    let z := Tensor.ofArray [n, d] zData
+    let beta := (Linalg.lstsq z (Tensor.ofArray [n, 1] y)).data
+    let fitted := (Array.range n).map (fun i =>
+      (List.range d).foldl (fun acc j => acc + zData.getD (i * d + j) 0.0 * beta.getD j 0.0) 0.0)
+    let resid := (Array.range n).map (fun i => y.getD i 0.0 - fitted.getD i 0.0)
+    let rss := resid.foldl (fun acc e => acc + e * e) 0.0
+    let ybar := mean y
+    let tss := y.foldl (fun acc v => acc + (v - ybar) * (v - ybar)) 0.0
+    let dfRes := n - d
+    let sigma2 := rss / dfRes.toFloat
+    let xtxInv := (Linalg.inv (Tensor.matmul (Tensor.transpose z) z)).data
+    let ses := (Array.range d).map (fun j => Float.sqrt (sigma2 * xtxInv.getD (j * d + j) 0.0))
+    let ts := (Array.range d).map (fun j => beta.getD j 0.0 / ses.getD j 0.0)
+    let ps := ts.map (fun t => 2.0 * pt (Float.abs t) dfRes.toFloat { lowerTail := false })
+    let r2 := 1.0 - rss / tss
+    let f := (tss - rss) / p.toFloat / sigma2
+    .ok { coefficients := beta, stdErrors := ses, tValues := ts, pValues := ps, fitted := fitted,
+          residuals := resid, dfResidual := dfRes, dfModel := p, sigma := Float.sqrt sigma2,
+          rSquared := r2, adjRSquared := 1.0 - (1.0 - r2) * (n - 1).toFloat / dfRes.toFloat,
+          fStatistic := f, fPValue := pF f p.toFloat dfRes.toFloat { lowerTail := false },
+          xtxInv := xtxInv }
+
+/-- `summary(lm(…))` printed in R's layout (without significance stars; predictors named `x1`, `x2`, …). -/
+def LmResult.format (m : LmResult) : String :=
+  let r := m.residuals
+  let rq := fmtCommon #[min r, quantile r 0.25, median r, quantile r 0.75, max r] 4
+  let hdr := padLeft "" 11 ++ padLeft "Estimate" 10 ++ padLeft "Std. Error" 11 ++ padLeft "t value" 8
+    ++ padLeft "Pr(>|t|)" 11
+  let rows := (List.range m.coefficients.size).map (fun i =>
+    padRight (if i == 0 then "(Intercept)" else "x" ++ toString i) 11
+      ++ padLeft (fmtR (m.coefficients.getD i 0.0) 5) 10 ++ padLeft (fmtR (m.stdErrors.getD i 0.0) 5) 11
+      ++ padLeft (fmtR (m.tValues.getD i 0.0) 4) 8 ++ padLeft (fmtPval (m.pValues.getD i 0.0)) 11)
+  "\n".intercalate (["", "Residuals:",
+      namedVector #["Min", "1Q", "Median", "3Q", "Max"] rq, "", "Coefficients:", hdr] ++ rows ++
+    ["",
+     "Residual standard error: " ++ fmtR m.sigma 4 ++ " on " ++ toString m.dfResidual ++ " degrees of freedom",
+     "Multiple R-squared:  " ++ fmtR m.rSquared 4 ++ ",\tAdjusted R-squared:  " ++ fmtR m.adjRSquared 4,
+     "F-statistic: " ++ fmtR m.fStatistic 4 ++ " on " ++ toString m.dfModel ++ " and "
+       ++ toString m.dfResidual ++ " DF,  p-value: " ++ fmtPval m.fPValue, ""])
+
+instance : ToString LmResult := ⟨LmResult.format⟩
+
+/-- R's `interval` of `predict.lm`. -/
+inductive Interval where
+  | none
+  | confidence
+  | prediction
+  deriving Repr, BEq, Inhabited
+
+/-- Options of `predict` (R's `predict(m, newdata, interval = "none", level = 0.95)`). -/
+structure PredictOpts where
+  interval : Interval := .none
+  level : Float := 0.95
+
+/-- R's `predict(m, newdata, interval)`: for each row of predictors `(fit, lwr, upr)` (all three equal
+to `fit` without an interval). -/
+def predict (m : LmResult) (newX : Array (Array Float)) (o : PredictOpts) : Array (Float × Float × Float) :=
+  let d := m.coefficients.size
+  let tq := qt ((1.0 + o.level) / 2.0) m.dfResidual.toFloat {}
+  newX.map (fun row =>
+    let x0 := #[1.0] ++ row
+    let fit := (List.range d).foldl (fun acc j => acc + x0.getD j 0.0 * m.coefficients.getD j 0.0) 0.0
+    let quad := (List.range (d * d)).foldl (fun acc t =>
+      acc + x0.getD (t / d) 0.0 * m.xtxInv.getD t 0.0 * x0.getD (t % d) 0.0) 0.0
+    let s2 := m.sigma * m.sigma
+    match o.interval with
+    | .none => (fit, fit, fit)
+    | .confidence =>
+      let h := tq * Float.sqrt (s2 * quad)
+      (fit, fit - h, fit + h)
+    | .prediction =>
+      let h := tq * Float.sqrt (s2 * (1.0 + quad))
+      (fit, fit - h, fit + h))
+
+end Leeai.RStat

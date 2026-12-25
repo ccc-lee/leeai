@@ -1,0 +1,671 @@
+/-! Probability distributions with R's API: `d*` densities, `p*` distribution functions, `q*` quantiles
+and `r*` random numbers for the normal, log-normal, uniform, exponential, gamma, beta, chi-squared, t, F,
+Cauchy, logistic, Weibull, binomial, Poisson, geometric, negative binomial and hypergeometric
+distributions, and `dmultinom`/`rmultinom`.
+
+R's optional named arguments are the fields of a trailing options structure:
+`pnorm(1.96, mean = 1, lower.tail = FALSE)` is `pnorm 1.96 { mean := 1.0, lowerTail := false }`, and
+`pnorm(1.96)` is `pnorm 1.96 {}`. Every options structure has `lowerTail` and `logP` (R's `lower.tail`,
+`log.p`, used by `p*` and `q*`) and `log` (R's `log` of `d*`). F is `dF`/`pF`/`qF`/`rF` (R's
+`df`/`pf`/`qf`/`rf`: `df` is everyone's name for degrees of freedom). Discrete distributions take and
+return counts as `Nat`.
+
+Random numbers come from leeai's reproducible generator `Rng` (no global state, unlike R's
+`set.seed`): `rnorm n {} g` returns `n` values and the next generator; start with `setSeed 42`. -/
+import Leeai.Rand
+import Leeai.RStat.Special
+namespace Leeai.RStat
+
+/-! ## Options -/
+
+/-- Options with only R's `lower.tail`, `log.p` and `log` (for `t`, `chisq`, `beta`, `F`, `binom`, …). -/
+structure TailOpts where
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-- Options of `dnorm`/`pnorm`/`qnorm`/`rnorm`. -/
+structure NormOpts where
+  mean : Float := 0.0
+  sd : Float := 1.0
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-- Options of the log-normal functions. -/
+structure LnormOpts where
+  meanlog : Float := 0.0
+  sdlog : Float := 1.0
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-- Options of the uniform functions. -/
+structure UnifOpts where
+  min : Float := 0.0
+  max : Float := 1.0
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-- Options of the exponential functions. -/
+structure ExpOpts where
+  rate : Float := 1.0
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-- Options of the gamma functions: R's `rate` and `scale` (the scale used is `scale / rate`, so give
+one of them). -/
+structure GammaOpts where
+  rate : Float := 1.0
+  scale : Float := 1.0
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-- Options of the Weibull functions. -/
+structure WeibullOpts where
+  scale : Float := 1.0
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-- Options of the Cauchy and logistic functions. -/
+structure LocScaleOpts where
+  location : Float := 0.0
+  scale : Float := 1.0
+  lowerTail : Bool := true
+  logP : Bool := false
+  log : Bool := false
+
+/-! ## Helpers -/
+
+/-- R's `set.seed`: a generator to pass to the `r*` functions. -/
+def setSeed (k : Nat) : Rng := Rng.seed k
+
+def dOut (d : Float) (lg : Bool) : Float := if lg then Float.log d else d
+
+/-- A probability from its lower and upper tails, as `lower.tail` and `log.p` ask. -/
+def pOut (lo up : Float) (lowerTail logP : Bool) : Float :=
+  let p := if lowerTail then lo else up
+  if logP then Float.log p else p
+
+/-- The probability a `q*` function was given (undoing `log.p`). -/
+def pIn (p : Float) (logP : Bool) : Float := if logP then Float.exp p else p
+
+/-- The quantile of a continuous distribution: the `x` where the lower tail (or, with
+`lowerTail = false`, the upper tail) of `cdf` equals `p`. `cdf x = (lower, upper)`; `pdf` is its
+derivative; the support is `[lo0, hi0]` (infinite ends allowed); `x0` is a first guess. Newton steps,
+kept inside a bisection bracket. -/
+def qSolve (cdf : Float → Float × Float) (pdf : Float → Float) (p : Float) (lowerTail logP : Bool)
+    (lo0 hi0 x0 : Float) : Float := Id.run do
+  let t := pIn p logP
+  if t.isNaN || t < 0.0 || t > 1.0 then return nan
+  if t == 0.0 then return (if lowerTail then lo0 else hi0)
+  if t == 1.0 then return (if lowerTail then hi0 else lo0)
+  -- g is increasing in x and vanishes at the quantile
+  let g := fun (x : Float) =>
+    let lu := cdf x
+    if lowerTail then lu.1 - t else t - lu.2
+  let mut lo := lo0
+  let mut hi := hi0
+  if hi == inf then
+    let mut h := if x0 > 1.0 then x0 else 1.0
+    for _ in List.range 1100 do
+      if g h >= 0.0 then break
+      lo := h
+      h := h * 2.0
+    hi := h
+  if lo == -inf then
+    let mut l := if x0 < -1.0 then x0 else -1.0
+    for _ in List.range 1100 do
+      if g l <= 0.0 then break
+      hi := Float.min hi l
+      l := l * 2.0
+    lo := l
+  let mut x := if x0 > lo && x0 < hi then x0 else 0.5 * (lo + hi)
+  for _ in List.range 300 do
+    let gx := g x
+    if gx == 0.0 then break
+    if gx < 0.0 then lo := x else hi := x
+    let xn0 := x - gx / pdf x
+    let xn := if xn0 > lo && xn0 < hi then xn0 else 0.5 * (lo + hi)
+    let step := Float.abs (xn - x)
+    x := xn
+    if step <= 4e-16 * Float.abs x || hi - lo <= 4e-16 * Float.abs x then break
+  return x
+
+/-- The quantile of a discrete distribution on `0, 1, …`: the least `k` whose lower tail reaches `p`
+(or whose upper tail falls to `p`), searched from the guess `k0` (R's fuzz of 64 ε included). -/
+def qDisc (cdf : Nat → Float × Float) (p : Float) (lowerTail logP : Bool) (k0 kmax : Nat) : Nat :=
+  Id.run do
+  let t := pIn p logP
+  let ok : Nat → Bool := fun (k : Nat) =>
+    let lu := cdf k
+    if lowerTail then decide (lu.1 >= t * (1.0 - 64.0 * 2.220446049250313e-16))
+    else decide (lu.2 <= t * (1.0 + 64.0 * 2.220446049250313e-16))
+  let mut k := Nat.min k0 kmax
+  if ok k then
+    for _ in List.range (k + 1) do
+      if k == 0 then break
+      if ok (k - 1) then k := k - 1 else break
+  else
+    for _ in List.range (kmax + 1) do
+      if k >= kmax then break
+      k := k + 1
+      if ok k then break
+  return k
+
+/-- A first guess for a discrete quantile: `mu + sigma z`, at least 0. -/
+def discGuess (mu sigma : Float) (p : Float) (lowerTail logP : Bool) : Nat :=
+  let t := pIn p logP
+  let z := qnormStd (if lowerTail then t else 1.0 - t)
+  let g := mu + sigma * z
+  if g.isNaN || g < 0.0 then 0 else (Float.floor g).toNat
+
+/-- `n` draws of `f`, threading the generator. -/
+def draw {α : Type} (n : Nat) (f : Rng → α × Rng) (g : Rng) : Array α × Rng := Id.run do
+  let mut a : Array α := Array.empty
+  let mut g := g
+  for _ in List.range n do
+    let (x, g') := f g
+    a := a.push x
+    g := g'
+  return (a, g)
+
+/-- A uniform number in `(0, 1)` (never 0). -/
+def unif01 (g : Rng) : Float × Rng :=
+  let (u, g) := g.uniform
+  (if u <= 0.0 then 1.1102230246251565e-16 else u, g)
+
+/-! ## Normal -/
+
+def dnorm (x : Float) (o : NormOpts) : Float :=
+  let z := (x - o.mean) / o.sd
+  let ld := -0.5 * z * z - Float.log (o.sd * Float.sqrt (2.0 * Float.pi))
+  if o.log then ld else Float.exp ld
+
+/-- Both tails of the standard normal at `z`. -/
+def pnormStd (z : Float) : Float × Float :=
+  if z.isNaN then (nan, nan) else
+  let q := 0.5 * (incGamma 0.5 (0.5 * z * z)).2
+  if z >= 0.0 then (1.0 - q, q) else (q, 1.0 - q)
+
+def pnorm (q : Float) (o : NormOpts) : Float :=
+  let lu := pnormStd ((q - o.mean) / o.sd)
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qnorm (p : Float) (o : NormOpts) : Float :=
+  let t := pIn p o.logP
+  if t.isNaN || t < 0.0 || t > 1.0 then nan else
+  let z := if o.lowerTail then qnormStd t else -(qnormStd t)
+  o.mean + o.sd * z
+
+def rnorm (n : Nat) (o : NormOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (z, g) := g.normal; (o.mean + o.sd * z, g)) g
+
+/-! ## Log-normal -/
+
+def dlnorm (x : Float) (o : LnormOpts) : Float :=
+  if x <= 0.0 then dOut 0.0 o.log else
+  let z := (Float.log x - o.meanlog) / o.sdlog
+  let ld := -0.5 * z * z - Float.log (x * o.sdlog * Float.sqrt (2.0 * Float.pi))
+  if o.log then ld else Float.exp ld
+
+def plnorm (q : Float) (o : LnormOpts) : Float :=
+  let lu := if q <= 0.0 then (0.0, 1.0) else pnormStd ((Float.log q - o.meanlog) / o.sdlog)
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qlnorm (p : Float) (o : LnormOpts) : Float :=
+  Float.exp (qnorm p { mean := o.meanlog, sd := o.sdlog, lowerTail := o.lowerTail, logP := o.logP })
+
+def rlnorm (n : Nat) (o : LnormOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (z, g) := g.normal; (Float.exp (o.meanlog + o.sdlog * z), g)) g
+
+/-! ## Uniform -/
+
+def dunif (x : Float) (o : UnifOpts) : Float :=
+  dOut (if x >= o.min && x <= o.max then 1.0 / (o.max - o.min) else 0.0) o.log
+
+def punif (q : Float) (o : UnifOpts) : Float :=
+  let w := o.max - o.min
+  let lo := if q <= o.min then 0.0 else if q >= o.max then 1.0 else (q - o.min) / w
+  let up := if q <= o.min then 1.0 else if q >= o.max then 0.0 else (o.max - q) / w
+  pOut lo up o.lowerTail o.logP
+
+def qunif (p : Float) (o : UnifOpts) : Float :=
+  let t := pIn p o.logP
+  if o.lowerTail then o.min + t * (o.max - o.min) else o.max - t * (o.max - o.min)
+
+def runif (n : Nat) (o : UnifOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (u, g) := g.uniform; (o.min + (o.max - o.min) * u, g)) g
+
+/-! ## Exponential -/
+
+def dexp (x : Float) (o : ExpOpts) : Float :=
+  if x < 0.0 then dOut 0.0 o.log
+  else if o.log then Float.log o.rate - o.rate * x else o.rate * Float.exp (-o.rate * x)
+
+def pexp (q : Float) (o : ExpOpts) : Float :=
+  if q <= 0.0 then pOut 0.0 1.0 o.lowerTail o.logP
+  else pOut (-(expm1 (-o.rate * q))) (Float.exp (-o.rate * q)) o.lowerTail o.logP
+
+def qexp (p : Float) (o : ExpOpts) : Float :=
+  let t := pIn p o.logP
+  if o.lowerTail then -(log1p (-t)) / o.rate else -(Float.log t) / o.rate
+
+def rexp (n : Nat) (o : ExpOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (u, g) := unif01 g; (-(Float.log u) / o.rate, g)) g
+
+/-! ## Gamma -/
+
+def dgamma (x : Float) (shape : Float) (o : GammaOpts) : Float :=
+  let s := o.scale / o.rate
+  if x < 0.0 then dOut 0.0 o.log
+  else if x == 0.0 then
+    dOut (if shape < 1.0 then inf else if shape == 1.0 then 1.0 / s else 0.0) o.log
+  else
+    let ld := -x / s + (shape - 1.0) * Float.log x - lgamma shape - shape * Float.log s
+    if o.log then ld else Float.exp ld
+
+def pgamma (q : Float) (shape : Float) (o : GammaOpts) : Float :=
+  let lu := incGamma shape (q / (o.scale / o.rate))
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qgamma (p : Float) (shape : Float) (o : GammaOpts) : Float :=
+  let s := o.scale / o.rate
+  let z := qnormStd (if o.lowerTail then pIn p o.logP else 1.0 - pIn p o.logP)
+  let x0 := Float.max (0.1 * shape) (shape + Float.sqrt shape * z)
+  s * qSolve (fun x => incGamma shape x) (fun x => dgamma x shape {}) p o.lowerTail o.logP 0.0 inf x0
+
+/-- One standard gamma draw (Marsaglia and Tsang; `shape < 1` by boosting to `shape + 1`). -/
+def gammaDraw (shape : Float) (g : Rng) : Float × Rng := Id.run do
+  let a := if shape < 1.0 then shape + 1.0 else shape
+  let d := a - 1.0 / 3.0
+  let c := 1.0 / Float.sqrt (9.0 * d)
+  let mut g := g
+  let mut res := d
+  for _ in List.range 1000 do
+    let (z, g1) := g.normal
+    let (u, g2) := unif01 g1
+    g := g2
+    let t := 1.0 + c * z
+    let v := t * t * t
+    if t > 0.0 && Float.log u < 0.5 * z * z + d - d * v + d * Float.log v then
+      res := d * v
+      break
+  if shape < 1.0 then
+    let (u, g3) := unif01 g
+    g := g3
+    res := res * Float.pow u (1.0 / shape)
+  return (res, g)
+
+def rgamma (n : Nat) (shape : Float) (o : GammaOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (x, g) := gammaDraw shape g; (x * (o.scale / o.rate), g)) g
+
+/-! ## Beta -/
+
+def dbeta (x : Float) (shape1 shape2 : Float) (o : TailOpts) : Float :=
+  if x < 0.0 || x > 1.0 then dOut 0.0 o.log
+  else
+    let ld := (shape1 - 1.0) * Float.log x + (shape2 - 1.0) * Float.log (1.0 - x) - lbeta shape1 shape2
+    if o.log then ld else Float.exp ld
+
+def pbeta (q : Float) (shape1 shape2 : Float) (o : TailOpts) : Float :=
+  let lu := incBeta q shape1 shape2
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qbeta (p : Float) (shape1 shape2 : Float) (o : TailOpts) : Float :=
+  qSolve (fun x => incBeta x shape1 shape2) (fun x => dbeta x shape1 shape2 {}) p o.lowerTail o.logP
+    0.0 1.0 (shape1 / (shape1 + shape2))
+
+def rbeta (n : Nat) (shape1 shape2 : Float) (g : Rng) : Array Float × Rng :=
+  draw n (fun g =>
+    let (x, g) := gammaDraw shape1 g
+    let (y, g) := gammaDraw shape2 g
+    (x / (x + y), g)) g
+
+/-! ## Chi-squared -/
+
+def dchisq (x : Float) (df : Float) (o : TailOpts) : Float := dgamma x (df / 2.0) { scale := 2.0, log := o.log }
+
+def pchisq (q : Float) (df : Float) (o : TailOpts) : Float :=
+  let lu := incGamma (df / 2.0) (q / 2.0)
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qchisq (p : Float) (df : Float) (o : TailOpts) : Float :=
+  qgamma p (df / 2.0) { scale := 2.0, lowerTail := o.lowerTail, logP := o.logP }
+
+def rchisq (n : Nat) (df : Float) (g : Rng) : Array Float × Rng := rgamma n (df / 2.0) { scale := 2.0 } g
+
+/-! ## Student's t -/
+
+def dt (x : Float) (df : Float) (o : TailOpts) : Float :=
+  let ld := lgamma ((df + 1.0) / 2.0) - lgamma (df / 2.0) - 0.5 * Float.log (df * Float.pi)
+    - (df + 1.0) / 2.0 * log1p (x * x / df)
+  if o.log then ld else Float.exp ld
+
+/-- Both tails of the t distribution at `t`. -/
+def ptBoth (t df : Float) : Float × Float :=
+  let ib := incBeta (df / (df + t * t)) (df / 2.0) 0.5
+  let half := 0.5 * ib.1
+  if t > 0.0 then (1.0 - half, half) else (half, 1.0 - half)
+
+def pt (q : Float) (df : Float) (o : TailOpts) : Float :=
+  let lu := ptBoth q df
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qt (p : Float) (df : Float) (o : TailOpts) : Float :=
+  let t := pIn p o.logP
+  let z := qnormStd (if o.lowerTail then t else 1.0 - t)
+  qSolve (fun x => ptBoth x df) (fun x => dt x df {}) p o.lowerTail o.logP (-inf) inf z
+
+def rt (n : Nat) (df : Float) (g : Rng) : Array Float × Rng :=
+  draw n (fun g =>
+    let (z, g) := g.normal
+    let (c, g) := gammaDraw (df / 2.0) g
+    (z / Float.sqrt (2.0 * c / df), g)) g
+
+/-! ## F -/
+
+/-- R's `df(x, df1, df2)`: the F density. -/
+def dF (x : Float) (df1 df2 : Float) (o : TailOpts) : Float :=
+  if x < 0.0 then dOut 0.0 o.log
+  else
+    let ld := lgamma ((df1 + df2) / 2.0) - lgamma (df1 / 2.0) - lgamma (df2 / 2.0)
+      + (df1 / 2.0) * Float.log (df1 / df2) + (df1 / 2.0 - 1.0) * Float.log x
+      - ((df1 + df2) / 2.0) * log1p (df1 * x / df2)
+    if o.log then ld else Float.exp ld
+
+def pFBoth (x df1 df2 : Float) : Float × Float :=
+  if x <= 0.0 then (0.0, 1.0) else incBeta (df1 * x / (df1 * x + df2)) (df1 / 2.0) (df2 / 2.0)
+
+/-- R's `pf(q, df1, df2)`. -/
+def pF (q : Float) (df1 df2 : Float) (o : TailOpts) : Float :=
+  let lu := pFBoth q df1 df2
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+/-- R's `qf(p, df1, df2)`. -/
+def qF (p : Float) (df1 df2 : Float) (o : TailOpts) : Float :=
+  qSolve (fun x => pFBoth x df1 df2) (fun x => dF x df1 df2 {}) p o.lowerTail o.logP 0.0 inf 1.0
+
+/-- R's `rf(n, df1, df2)`. -/
+def rF (n : Nat) (df1 df2 : Float) (g : Rng) : Array Float × Rng :=
+  draw n (fun g =>
+    let (x, g) := gammaDraw (df1 / 2.0) g
+    let (y, g) := gammaDraw (df2 / 2.0) g
+    ((x / df1) / (y / df2), g)) g
+
+/-! ## Cauchy -/
+
+def dcauchy (x : Float) (o : LocScaleOpts) : Float :=
+  let z := (x - o.location) / o.scale
+  dOut (1.0 / (Float.pi * o.scale * (1.0 + z * z))) o.log
+
+def pcauchy (q : Float) (o : LocScaleOpts) : Float :=
+  let z := (q - o.location) / o.scale
+  let lu : Float × Float :=
+    if z > 1.0 then
+      let up := Float.atan (1.0 / z) / Float.pi
+      (1.0 - up, up)
+    else if z < -1.0 then
+      let lo := Float.atan (-1.0 / z) / Float.pi
+      (lo, 1.0 - lo)
+    else (0.5 + Float.atan z / Float.pi, 0.5 - Float.atan z / Float.pi)
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qcauchy (p : Float) (o : LocScaleOpts) : Float :=
+  let t := pIn p o.logP
+  let c := 1.0 / Float.tan (Float.pi * t)
+  o.location + o.scale * (if o.lowerTail then -c else c)
+
+def rcauchy (n : Nat) (o : LocScaleOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (u, g) := unif01 g; (qcauchy u o, g)) g
+
+/-! ## Logistic -/
+
+def dlogis (x : Float) (o : LocScaleOpts) : Float :=
+  let e := Float.exp (-(Float.abs ((x - o.location) / o.scale)))
+  dOut (e / (o.scale * (1.0 + e) * (1.0 + e))) o.log
+
+def plogis (q : Float) (o : LocScaleOpts) : Float :=
+  let z := (q - o.location) / o.scale
+  pOut (1.0 / (1.0 + Float.exp (-z))) (1.0 / (1.0 + Float.exp z)) o.lowerTail o.logP
+
+def qlogis (p : Float) (o : LocScaleOpts) : Float :=
+  let t := pIn p o.logP
+  let l := Float.log (t / (1.0 - t))
+  o.location + o.scale * (if o.lowerTail then l else -l)
+
+def rlogis (n : Nat) (o : LocScaleOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (u, g) := unif01 g; (qlogis u o, g)) g
+
+/-! ## Weibull -/
+
+def dweibull (x : Float) (shape : Float) (o : WeibullOpts) : Float :=
+  if x < 0.0 then dOut 0.0 o.log
+  else
+    let z := x / o.scale
+    dOut (shape / o.scale * Float.pow z (shape - 1.0) * Float.exp (-(Float.pow z shape))) o.log
+
+def pweibull (q : Float) (shape : Float) (o : WeibullOpts) : Float :=
+  if q <= 0.0 then pOut 0.0 1.0 o.lowerTail o.logP
+  else
+    let w := Float.pow (q / o.scale) shape
+    pOut (-(expm1 (-w))) (Float.exp (-w)) o.lowerTail o.logP
+
+def qweibull (p : Float) (shape : Float) (o : WeibullOpts) : Float :=
+  let t := pIn p o.logP
+  let e := if o.lowerTail then -(log1p (-t)) else -(Float.log t)
+  o.scale * Float.pow e (1.0 / shape)
+
+def rweibull (n : Nat) (shape : Float) (o : WeibullOpts) (g : Rng) : Array Float × Rng :=
+  draw n (fun g => let (u, g) := unif01 g; (o.scale * Float.pow (-(Float.log u)) (1.0 / shape), g)) g
+
+/-! ## Binomial -/
+
+def dbinom (x : Nat) (size : Nat) (prob : Float) (o : TailOpts) : Float :=
+  let d :=
+    if x > size then 0.0
+    else if prob <= 0.0 then (if x == 0 then 1.0 else 0.0)
+    else if prob >= 1.0 then (if x == size then 1.0 else 0.0)
+    else Float.exp (lchoose size x + x.toFloat * Float.log prob + (size - x).toFloat * log1p (-prob))
+  dOut d o.log
+
+def pbinomBoth (k size : Nat) (prob : Float) : Float × Float :=
+  if k >= size then (1.0, 0.0) else incBeta (1.0 - prob) (size - k).toFloat (k + 1).toFloat
+
+def pbinom (q : Nat) (size : Nat) (prob : Float) (o : TailOpts) : Float :=
+  let lu := pbinomBoth q size prob
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qbinom (p : Float) (size : Nat) (prob : Float) (o : TailOpts) : Nat :=
+  let mu := size.toFloat * prob
+  qDisc (fun k => pbinomBoth k size prob) p o.lowerTail o.logP
+    (discGuess mu (Float.sqrt (mu * (1.0 - prob))) p o.lowerTail o.logP) size
+
+/-- One binomial draw by inversion. -/
+def binomDraw (size : Nat) (prob : Float) (g : Rng) : Nat × Rng := Id.run do
+  let (u, g) := g.uniform
+  if prob <= 0.0 then return (0, g)
+  if prob >= 1.0 then return (size, g)
+  let r := prob / (1.0 - prob)
+  let mut pk := Float.exp (size.toFloat * log1p (-prob))
+  let mut cum := pk
+  let mut k := 0
+  for _ in List.range size do
+    if u < cum then break
+    k := k + 1
+    pk := pk * r * (size - k + 1).toFloat / k.toFloat
+    cum := cum + pk
+  return (k, g)
+
+def rbinom (n : Nat) (size : Nat) (prob : Float) (g : Rng) : Array Nat × Rng :=
+  draw n (binomDraw size prob) g
+
+/-! ## Poisson -/
+
+def dpois (x : Nat) (lambda : Float) (o : TailOpts) : Float :=
+  let ld :=
+    if lambda <= 0.0 then (if x == 0 then 0.0 else -inf)
+    else -lambda + x.toFloat * Float.log lambda - lgamma (x + 1).toFloat
+  if o.log then ld else Float.exp ld
+
+def ppoisBoth (k : Nat) (lambda : Float) : Float × Float :=
+  if lambda <= 0.0 then (1.0, 0.0)
+  else
+    let pq := incGamma (k + 1).toFloat lambda
+    (pq.2, pq.1)
+
+def ppois (q : Nat) (lambda : Float) (o : TailOpts) : Float :=
+  let lu := ppoisBoth q lambda
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qpois (p : Float) (lambda : Float) (o : TailOpts) : Nat :=
+  let kmax := (lambda + 40.0 * Float.sqrt lambda + 60.0).toNat
+  qDisc (fun k => ppoisBoth k lambda) p o.lowerTail o.logP
+    (discGuess lambda (Float.sqrt lambda) p o.lowerTail o.logP) kmax
+
+/-- One Poisson draw by inversion (normal approximation above `lambda = 1000`). -/
+def poisDraw (lambda : Float) (g : Rng) : Nat × Rng := Id.run do
+  if lambda > 1000.0 then
+    let (z, g) := g.normal
+    let v := Float.round (lambda + Float.sqrt lambda * z)
+    return (if v < 0.0 then 0 else v.toNat, g)
+  let (u, g) := g.uniform
+  let mut pk := Float.exp (-lambda)
+  let mut cum := pk
+  let mut k := 0
+  for _ in List.range ((lambda + 40.0 * Float.sqrt lambda + 60.0).toNat) do
+    if u < cum then break
+    k := k + 1
+    pk := pk * lambda / k.toFloat
+    cum := cum + pk
+  return (k, g)
+
+def rpois (n : Nat) (lambda : Float) (g : Rng) : Array Nat × Rng := draw n (poisDraw lambda) g
+
+/-! ## Geometric (failures before the first success) -/
+
+def dgeom (x : Nat) (prob : Float) (o : TailOpts) : Float :=
+  let ld := Float.log prob + x.toFloat * log1p (-prob)
+  if o.log then ld else Float.exp ld
+
+def pgeom (q : Nat) (prob : Float) (o : TailOpts) : Float :=
+  let l := (q + 1).toFloat * log1p (-prob)
+  pOut (-(expm1 l)) (Float.exp l) o.lowerTail o.logP
+
+def qgeom (p : Float) (prob : Float) (o : TailOpts) : Nat :=
+  let t := pIn p o.logP
+  -- the least k with P(X > k) = (1 - prob)^(k + 1) ≤ upper tail
+  let up := if o.lowerTail then log1p (-t) else Float.log t
+  let r := up / log1p (-prob) - 1.0 - 1e-12
+  if r.isNaN || r <= 0.0 then 0 else if r == inf then 0 else (Float.ceil r).toNat
+
+def rgeom (n : Nat) (prob : Float) (g : Rng) : Array Nat × Rng :=
+  draw n (fun g =>
+    let (u, g) := unif01 g
+    let k := Float.floor (Float.log u / log1p (-prob))
+    (if k < 0.0 then 0 else k.toNat, g)) g
+
+/-! ## Negative binomial (failures before the `size`-th success) -/
+
+def dnbinom (x : Nat) (size : Nat) (prob : Float) (o : TailOpts) : Float :=
+  let ld := lgamma (x + size).toFloat - lgamma size.toFloat - lgamma (x + 1).toFloat
+    + size.toFloat * Float.log prob + x.toFloat * log1p (-prob)
+  if o.log then ld else Float.exp ld
+
+def pnbinomBoth (k size : Nat) (prob : Float) : Float × Float := incBeta prob size.toFloat (k + 1).toFloat
+
+def pnbinom (q : Nat) (size : Nat) (prob : Float) (o : TailOpts) : Float :=
+  let lu := pnbinomBoth q size prob
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qnbinom (p : Float) (size : Nat) (prob : Float) (o : TailOpts) : Nat :=
+  let mu := size.toFloat * (1.0 - prob) / prob
+  let sigma := Float.sqrt (mu / prob)
+  qDisc (fun k => pnbinomBoth k size prob) p o.lowerTail o.logP
+    (discGuess mu sigma p o.lowerTail o.logP) ((mu + 60.0 * sigma + 100.0).toNat)
+
+/-- One negative binomial draw: Poisson with a gamma-distributed mean. -/
+def rnbinom (n : Nat) (size : Nat) (prob : Float) (g : Rng) : Array Nat × Rng :=
+  draw n (fun g =>
+    let (lam, g) := gammaDraw size.toFloat g
+    poisDraw (lam * (1.0 - prob) / prob) g) g
+
+/-! ## Hypergeometric: `k` drawn without replacement from `m` white and `n` black balls -/
+
+def dhyper (x : Nat) (m n k : Nat) (o : TailOpts) : Float :=
+  let d :=
+    if x > k || x > m || k - x > n then 0.0
+    else Float.exp (lchoose m x + lchoose n (k - x) - lchoose (m + n) k)
+  dOut d o.log
+
+def phyperBoth (q : Nat) (m n k : Nat) : Float × Float :=
+  (List.range (Nat.min k m + 1)).foldl (fun (acc : Float × Float) i =>
+    let d := dhyper i m n k {}
+    if i <= q then (acc.1 + d, acc.2) else (acc.1, acc.2 + d)) (0.0, 0.0)
+
+def phyper (q : Nat) (m n k : Nat) (o : TailOpts) : Float :=
+  let lu := phyperBoth q m n k
+  pOut lu.1 lu.2 o.lowerTail o.logP
+
+def qhyper (p : Float) (m n k : Nat) (o : TailOpts) : Nat :=
+  qDisc (fun j => phyperBoth j m n k) p o.lowerTail o.logP 0 (Nat.min k m)
+
+/-- R's `rhyper(nn, m, n, k)`: `nn` draws, by inversion of the cumulative probabilities. -/
+def rhyper (nn : Nat) (m n k : Nat) (g : Rng) : Array Nat × Rng :=
+  let hi := Nat.min k m
+  let cum := (List.range (hi + 1)).foldl (fun (acc : Array Float × Float) i =>
+    let c := acc.2 + dhyper i m n k {}
+    (acc.1.push c, c)) (Array.empty, 0.0)
+  draw nn (fun g =>
+    let (u, g) := g.uniform
+    ((cum.1.findIdx? (fun c => u < c)).getD hi, g)) g
+
+/-! ## Multinomial -/
+
+/-- R's `dmultinom(x, prob = prob)` (`prob` is normalized). -/
+def dmultinom (x : Array Nat) (prob : Array Float) (o : TailOpts) : Float :=
+  let sp := prob.foldl (· + ·) 0.0
+  let n := (x.foldl (· + ·) 0).toFloat
+  let ld := (Array.range x.size).foldl (fun acc i =>
+    let k := x.getD i 0
+    let pi := prob.getD i 0.0 / sp
+    if k == 0 then acc else acc + k.toFloat * Float.log pi - lgamma (k + 1).toFloat) (lgamma (n + 1.0))
+  if o.log then ld else Float.exp ld
+
+/-- R's `rmultinom(n, size, prob)`: `n` vectors of counts summing to `size`, by successive binomials. -/
+def rmultinom (n : Nat) (size : Nat) (prob : Array Float) (g : Rng) : Array (Array Nat) × Rng :=
+  draw n (fun g => Id.run do
+    let mut g := g
+    let mut rest := size
+    let mut pRest := prob.foldl (· + ·) 0.0
+    let mut out : Array Nat := Array.empty
+    for i in List.range prob.size do
+      if i + 1 == prob.size then out := out.push rest
+      else
+        let pi := prob.getD i 0.0
+        let (k, g') := binomDraw rest (if pRest > 0.0 then Float.min 1.0 (pi / pRest) else 0.0) g
+        g := g'
+        out := out.push k
+        rest := rest - k
+        pRest := pRest - pi
+    return (out, g)) g
+
+/-! ## Sampling -/
+
+/-- Options of `sample`. -/
+structure SampleOpts where
+  replace : Bool := false
+
+/-- R's `sample(x, size, replace)`: `size` elements of `x`, without replacement unless `replace`. -/
+def sample {α : Type} [Inhabited α] (x : Array α) (size : Nat) (o : SampleOpts) (g : Rng) : Array α × Rng :=
+  if o.replace then
+    draw size (fun g => let (i, g) := g.below x.size; (x.getD i default, g)) g
+  else
+    let (pm, g) := Rng.perm x.size g
+    ((pm.extract 0 size).map (fun i => x.getD i default), g)
+
+end Leeai.RStat

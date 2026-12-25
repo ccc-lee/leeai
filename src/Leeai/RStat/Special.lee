@@ -1,0 +1,191 @@
+/-! Special functions (R's `gamma`, `lgamma`, `beta`, `lbeta`, `choose`, `lchoose`, `factorial`) and the
+regularized incomplete beta and gamma functions behind the distribution functions. -/
+namespace Leeai.RStat
+
+/-- `Inf`. -/
+def inf : Float := 1.0 / 0.0
+
+/-- `NaN` (R's `NaN`; R's `NA` has no counterpart). -/
+def nan : Float := 0.0 / 0.0
+
+/-- `log (1 + x)`, accurate for small `x` (R's `log1p`). -/
+def log1p (x : Float) : Float :=
+  let u := 1.0 + x
+  if u == 1.0 then x else Float.log u * x / (u - 1.0)
+
+/-- `exp x - 1`, accurate for small `x` (R's `expm1`). -/
+def expm1 (x : Float) : Float :=
+  let u := Float.exp x
+  if u == 1.0 then x
+  else if u - 1.0 == -1.0 then -1.0
+  else (u - 1.0) * x / Float.log u
+
+/-- `log Γ(x)` for `x > 0`: Stirling's series at `x + k ≥ 15`, shifted back by `log (x (x+1) … (x+k-1))`
+(about 15 digits). -/
+def lgammaPos (x : Float) : Float := Id.run do
+  let mut y := x
+  let mut shift := 0.0
+  for _ in List.range 15 do
+    if y >= 15.0 then break
+    shift := shift + Float.log y
+    y := y + 1.0
+  let r := 1.0 / (y * y)
+  let series := (1.0 / 12.0 - r * (1.0 / 360.0 - r * (1.0 / 1260.0 - r * (1.0 / 1680.0 - r * (1.0 / 1188.0
+    - r * (691.0 / 360360.0 - r / 156.0)))))) / y
+  return (y - 0.5) * Float.log y - y + 0.5 * Float.log (2.0 * Float.pi) + series - shift
+
+/-- R's `lgamma`: `log |Γ(x)|`. -/
+def lgamma (x : Float) : Float :=
+  if x > 0.0 then lgammaPos x
+  else Float.log (Float.pi / Float.abs (Float.sin (Float.pi * x))) - lgammaPos (1.0 - x)
+
+/-- R's `gamma` (positive arguments; negative non-integers through the reflection formula). -/
+def gamma (x : Float) : Float :=
+  if x > 0.0 then Float.exp (lgammaPos x)
+  else Float.pi / (Float.sin (Float.pi * x) * Float.exp (lgammaPos (1.0 - x)))
+
+/-- R's `lbeta`: `log B(a, b)`. -/
+def lbeta (a b : Float) : Float := lgamma a + lgamma b - lgamma (a + b)
+
+/-- R's `beta`: `B(a, b) = Γ(a) Γ(b) / Γ(a + b)`. -/
+def beta (a b : Float) : Float := Float.exp (lbeta a b)
+
+/-- R's `lchoose`: `log (n choose k)`. -/
+def lchoose (n k : Nat) : Float :=
+  if k > n then -inf
+  else lgamma (n + 1).toFloat - lgamma (k + 1).toFloat - lgamma (n - k + 1).toFloat
+
+/-- R's `choose`: the binomial coefficient, rounded (exact while it fits in a double). -/
+def choose (n k : Nat) : Float := if k > n then 0.0 else Float.round (Float.exp (lchoose n k))
+
+/-- R's `lfactorial`: `log n!`. -/
+def lfactorial (n : Nat) : Float := lgamma (n + 1).toFloat
+
+/-- R's `factorial`: `n!` (rounded). -/
+def factorial (n : Nat) : Float := Float.round (Float.exp (lfactorial n))
+
+/-- The continued fraction of the incomplete beta function (modified Lentz). -/
+def betacf (a b x : Float) : Float := Id.run do
+  let fpmin := 1e-300
+  let qab := a + b
+  let qap := a + 1.0
+  let qam := a - 1.0
+  let mut c := 1.0
+  let mut d := 1.0 - qab * x / qap
+  if Float.abs d < fpmin then d := fpmin
+  d := 1.0 / d
+  let mut h := d
+  for i in List.range 500 do
+    let mf := (i + 1).toFloat
+    let m2 := 2.0 * mf
+    let aa := mf * (b - mf) * x / ((qam + m2) * (a + m2))
+    d := 1.0 + aa * d
+    if Float.abs d < fpmin then d := fpmin
+    c := 1.0 + aa / c
+    if Float.abs c < fpmin then c := fpmin
+    d := 1.0 / d
+    h := h * d * c
+    let aa2 := -((a + mf) * (qab + mf) * x) / ((a + m2) * (qap + m2))
+    d := 1.0 + aa2 * d
+    if Float.abs d < fpmin then d := fpmin
+    c := 1.0 + aa2 / c
+    if Float.abs c < fpmin then c := fpmin
+    d := 1.0 / d
+    let del := d * c
+    h := h * del
+    if Float.abs (del - 1.0) < 3e-16 then break
+  return h
+
+/-- The regularized incomplete beta function `I_x(a, b)` and its complement `1 - I_x(a, b)`, each
+computed directly (so that a tail far from 1 keeps its precision). -/
+def incBeta (x a b : Float) : Float × Float :=
+  if x <= 0.0 then (0.0, 1.0)
+  else if x >= 1.0 then (1.0, 0.0)
+  else
+    let lbt := lgamma (a + b) - lgamma a - lgamma b + a * Float.log x + b * Float.log (1.0 - x)
+    let bt := Float.exp lbt
+    if x < (a + 1.0) / (a + b + 2.0) then
+      let lo := bt * betacf a b x / a
+      (lo, 1.0 - lo)
+    else
+      let up := bt * betacf b a (1.0 - x) / b
+      (1.0 - up, up)
+
+/-- The regularized incomplete gamma functions `P(a, x)` (lower) and `Q(a, x) = 1 - P(a, x)` (upper),
+each computed directly: by the series when `x < a + 1`, else by the continued fraction. -/
+def incGamma (a x : Float) : Float × Float :=
+  if x <= 0.0 then (0.0, 1.0)
+  else if x == inf then (1.0, 0.0)
+  else
+    let pre := Float.exp (-x + a * Float.log x - lgamma a)
+    if x < a + 1.0 then
+      let p := Id.run do
+        let mut ap := a
+        let mut del := 1.0 / a
+        let mut s := del
+        for _ in List.range 2000 do
+          ap := ap + 1.0
+          del := del * x / ap
+          s := s + del
+          if Float.abs del < Float.abs s * 3e-16 then break
+        return s * pre
+      (p, 1.0 - p)
+    else
+      let q := Id.run do
+        let fpmin := 1e-300
+        let mut b := x + 1.0 - a
+        let mut c := 1.0 / fpmin
+        let mut d := 1.0 / b
+        let mut h := d
+        for i in List.range 2000 do
+          let fi := (i + 1).toFloat
+          let an := -fi * (fi - a)
+          b := b + 2.0
+          d := an * d + b
+          if Float.abs d < fpmin then d := fpmin
+          c := b + an / c
+          if Float.abs c < fpmin then c := fpmin
+          d := 1.0 / d
+          let del := d * c
+          h := h * del
+          if Float.abs (del - 1.0) < 3e-16 then break
+        return pre * h
+      (1.0 - q, q)
+
+/-- The standard normal quantile of a lower-tail probability `p` (Wichura's AS 241, about 16 digits). -/
+def qnormStd (p : Float) : Float :=
+  if p <= 0.0 then -inf
+  else if p >= 1.0 then inf
+  else
+    let q := p - 0.5
+    if Float.abs q <= 0.425 then
+      let r := 0.180625 - q * q
+      q * (((((((r * 2509.0809287301226727 + 33430.575583588128105) * r + 67265.770927008700853) * r
+        + 45921.953931549871457) * r + 13731.693765509461125) * r + 1971.5909503065514427) * r
+        + 133.14166789178437745) * r + 3.387132872796366608)
+      / (((((((r * 5226.495278852545925 + 28729.085735721942674) * r + 39307.89580009271061) * r
+        + 21213.794301586595867) * r + 5394.1960214247511077) * r + 687.1870074920579083) * r
+        + 42.313330701600911252) * r + 1.0)
+    else
+      let r0 := if q < 0.0 then p else 1.0 - p
+      let r := Float.sqrt (-Float.log r0)
+      let v :=
+        if r <= 5.0 then
+          let r := r - 1.6
+          (((((((r * 7.7454501427834140764e-4 + 0.0227238449892691845833) * r + 0.24178072517745061177) * r
+            + 1.27045825245236838258) * r + 3.64784832476320460504) * r + 5.7694972214606914055) * r
+            + 4.6303378461565452959) * r + 1.42343711074968357734)
+          / (((((((r * 1.05075007164441684324e-9 + 5.475938084995344946e-4) * r + 0.0151986665636164571966) * r
+            + 0.14810397642748007459) * r + 0.68976733498510000455) * r + 1.6763848301838038494) * r
+            + 2.05319162663775882187) * r + 1.0)
+        else
+          let r := r - 5.0
+          (((((((r * 2.01033439929228813265e-7 + 2.71155556874348757815e-5) * r + 0.0012426609473880784386) * r
+            + 0.026532189526576123093) * r + 0.29656057182850489123) * r + 1.7848265399172913358) * r
+            + 5.4637849111641143699) * r + 6.6579046435011037772)
+          / (((((((r * 2.04426310338993978564e-15 + 1.4215117583164458887e-7) * r + 1.8463183175100546818e-5) * r
+            + 7.868691311456132591e-4) * r + 0.0148753612908506148525) * r + 0.13692988092273580531) * r
+            + 0.59983220655588793769) * r + 1.0)
+      if q < 0.0 then -v else v
+
+end Leeai.RStat

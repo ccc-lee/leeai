@@ -1,0 +1,155 @@
+/-! Hypothesis-test results (R's `htest` objects, printed as R's `print.htest` does) and R's `t.test`
+(`tTest`): one-sample, Welch and pooled two-sample, and paired. -/
+import Leeai.RStat.Format
+import Leeai.RStat.Descriptive
+import Leeai.RStat.Dist
+namespace Leeai.RStat
+
+/-- R's `alternative = "two.sided"`, `"less"` or `"greater"`. -/
+inductive Alt where
+  | twoSided
+  | less
+  | greater
+  deriving Repr, BEq, Inhabited
+
+/-- A hypothesis test's result, R's `htest`. `parameters` are R's named `parameter` (`df`, or `num df`
+and `denom df`, …); `nullName` is the name of R's `null.value` (`mean`, `difference in means`, …; empty
+for no alternative line unless `altText` gives it, as for `ks.test`). -/
+structure HTest where
+  method : String
+  dataName : String := "x"
+  statName : String
+  statistic : Float
+  parameters : List (String × Float) := []
+  pValue : Float
+  confInt : Option (Float × Float) := none
+  confLevel : Float := 0.95
+  estimate : List (String × Float) := []
+  nullName : String := ""
+  nullValue : Float := 0.0
+  alternative : Alt := .twoSided
+  altText : String := ""
+  stdErr : Float := 0.0
+
+/-- The first parameter (the degrees of freedom of a t or chi-squared test), `NaN` if none. -/
+def HTest.parameter (h : HTest) : Float :=
+  match h.parameters with
+  | (_, v) :: _ => v
+  | [] => nan
+
+/-- The alternative-hypothesis line, as R writes it. -/
+def HTest.altLine (h : HTest) : String :=
+  if h.nullName == "" then h.altText
+  else
+    let rel := match h.alternative with
+      | .twoSided => "not equal to"
+      | .less => "less than"
+      | .greater => "greater than"
+    "true " ++ h.nullName ++ " is " ++ rel ++ " " ++ fmtR h.nullValue 15
+
+/-- The result printed as R's `print.htest` does (statistic and parameters with 5 significant digits,
+the p-value with 4, the interval and estimates with 7). -/
+def HTest.format (h : HTest) : String :=
+  let pv := fmtPval h.pValue
+  let pPart := if pv.startsWith "<" then "p-value " ++ pv else "p-value = " ++ pv
+  let statLine := ", ".intercalate ((h.statName ++ " = " ++ fmtR h.statistic 5) ::
+    (h.parameters.map (fun (nv : String × Float) => nv.1 ++ " = " ++ fmtR nv.2 5)) ++ [pPart])
+  let head : List String := ["", "\t" ++ h.method, "", "data:  " ++ h.dataName, statLine]
+  let altPart : List String :=
+    let a := h.altLine
+    if a == "" then [] else ["alternative hypothesis: " ++ a]
+  let ciPart : List String := match h.confInt with
+    | none => []
+    | some (lo, hi) =>
+      let cs := fmtCommon #[lo, hi] 7
+      [fmtR (h.confLevel * 100.0) 7 ++ " percent confidence interval:",
+       " " ++ cs.getD 0 "" ++ " " ++ cs.getD 1 ""]
+  let estPart : List String :=
+    if h.estimate.isEmpty then []
+    else ["sample estimates:", namedVector (h.estimate.map (·.1)).toArray
+      (fmtCommon (h.estimate.map (·.2)).toArray 7)]
+  "\n".intercalate (head ++ altPart ++ ciPart ++ estPart ++ [""])
+
+instance : ToString HTest := ⟨HTest.format⟩
+
+/-- The p-value and confidence interval of a t statistic (as R's `t.test.default`). -/
+def tPvalCI (t df se mu conf : Float) (alt : Alt) : Float × (Float × Float) :=
+  match alt with
+  | .twoSided =>
+    let q := qt (1.0 - (1.0 - conf) / 2.0) df {}
+    (2.0 * pt (-(Float.abs t)) df {}, (mu + (t - q) * se, mu + (t + q) * se))
+  | .less =>
+    let q := qt conf df {}
+    (pt t df {}, (-inf, mu + (t + q) * se))
+  | .greater =>
+    let q := qt conf df {}
+    (pt t df { lowerTail := false }, (mu + (t - q) * se, inf))
+
+/-- Options of `tTest` (R's `t.test(x, y = NULL, alternative, mu, paired, var.equal, conf.level)`). -/
+structure TTestOpts where
+  y : Option (Array Float) := none
+  alternative : Alt := .twoSided
+  mu : Float := 0.0
+  paired : Bool := false
+  varEqual : Bool := false
+  confLevel : Float := 0.95
+
+/-- The one-sample t test (also used on paired differences). -/
+def oneSampleT (x : Array Float) (o : TTestOpts) (method dataName estName nullName : String) :
+    Except String HTest :=
+  let n := x.size
+  if n < 2 then .error "not enough 'x' observations" else
+  let m := mean x
+  let se := Float.sqrt (var x / n.toFloat)
+  let df := n.toFloat - 1.0
+  let t := (m - o.mu) / se
+  let r := tPvalCI t df se o.mu o.confLevel o.alternative
+  .ok { method := method, dataName := dataName, statName := "t", statistic := t,
+        parameters := [("df", df)], pValue := r.1, confInt := some r.2, confLevel := o.confLevel,
+        estimate := [(estName, m)], nullName := nullName, nullValue := o.mu,
+        alternative := o.alternative, stdErr := se }
+
+/-- The two-sample t test: Welch's unless `varEqual`. -/
+def twoSampleT (x y : Array Float) (o : TTestOpts) : Except String HTest :=
+  if x.size < 2 then .error "not enough 'x' observations"
+  else if y.size < 2 then .error "not enough 'y' observations"
+  else
+    let nx := x.size.toFloat
+    let ny := y.size.toFloat
+    let mx := mean x
+    let my := mean y
+    let vx := var x
+    let vy := var y
+    let dsm : Float × Float × String :=
+      if o.varEqual then
+        let df := nx + ny - 2.0
+        let v := ((nx - 1.0) * vx + (ny - 1.0) * vy) / df
+        (df, Float.sqrt (v * (1.0 / nx + 1.0 / ny)), "Two Sample t-test")
+      else
+        let sx := vx / nx
+        let sy := vy / ny
+        let se := Float.sqrt (sx + sy)
+        (se * se * se * se / (sx * sx / (nx - 1.0) + sy * sy / (ny - 1.0)), se, "Welch Two Sample t-test")
+    let df := dsm.1
+    let se := dsm.2.1
+    let t := (mx - my - o.mu) / se
+    let r := tPvalCI t df se o.mu o.confLevel o.alternative
+    .ok { method := dsm.2.2, dataName := "x and y", statName := "t", statistic := t,
+          parameters := [("df", df)], pValue := r.1, confInt := some r.2, confLevel := o.confLevel,
+          estimate := [("mean of x", mx), ("mean of y", my)], nullName := "difference in means",
+          nullValue := o.mu, alternative := o.alternative, stdErr := se }
+
+/-- R's `t.test`: `tTest x {}` (one sample), `tTest x { y := some y }` (Welch), with
+`varEqual := true` (pooled variance) or `paired := true`. -/
+def tTest (x : Array Float) (o : TTestOpts) : Except String HTest :=
+  match o.y with
+  | none => oneSampleT x o "One Sample t-test" "x" "mean of x" "mean"
+  | some y =>
+    if o.paired then
+      if x.size != y.size then .error "'x' and 'y' must have the same length"
+      else
+        let d := (Array.range x.size).map (fun i => x.getD i 0.0 - y.getD i 0.0)
+        oneSampleT d o "Paired t-test" "x and y" "mean difference" "mean difference"
+    else twoSampleT x y o
+
+end Leeai.RStat

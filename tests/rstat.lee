@@ -1,0 +1,111 @@
+-- rstat: descriptive statistics, special functions and every distribution's d/p/q (lower and upper
+-- tails, log.p); expected values from scipy 1.18 (stats, special).
+-- expect: mean sd var 5.650000 0.437798 0.191667
+-- expect: median quantile 5.750000 5.350000 6.110000
+-- expect: min max sum prod 4.900000 6.200000 56.500000 16000.000000
+-- expect: cor cov -0.204442 -0.036111
+-- expect: skew kurt 0.314270 -0.703704
+-- expect: IQR mad 3.000000 2.223900
+-- expect: rank 1.000000 2.500000 2.500000 4.000000 6.000000 6.000000 6.000000 8.000000
+-- expect: cumsum 1.000000 3.000000 5.000000 9.000000
+-- expect: covMatrix 0.191667 -0.036111 0.162778
+-- expect: corMatrix01 -0.204442
+-- expect: lgamma 1.095798 7.534364 359.134205
+-- expect: gamma beta 11.631728 0.036816 120.000000
+-- expect: lbeta lchoose -3.301835 31.483914
+-- expect: log1p expm1 1.000000 1.000000
+-- expect: norm 0.312254 0.975002 1.959964 -3.090232
+-- expect: norm2 0.125794 0.315614 4.919928 -6.607726 -1.101520
+-- expect: norm3 -1.043939 0.622096
+-- expect: lnorm 0.330465 0.269705 2.091329 0.219883
+-- expect: unif 0.333333 0.500000 3.200000 0.500000 3.800000
+-- expect: exp 0.735759 0.798103 4.605170 0.201897 1.151293
+-- expect: gamma 0.111916 0.456187 7.231135 0.543813 12.591587
+-- expect: gamma rate 1.151807 0.450584 0.032092
+-- expect: beta 1.728000 0.579825 0.181803 0.420175 0.510316
+-- expect: chisq 0.179065 0.256030 11.070498 0.743970 15.086272
+-- expect: t 0.327919 0.911351 0.019971 2.262157 9.924843
+-- expect: t2 0.013958 2.042272 -2.042272 -4.268396
+-- expect: F 0.385617 0.700376 2.727673 0.097450 3.492828
+-- expect: cauchy 0.254648 0.250000 1.000000 0.102416 7.155367
+-- expect: logis 0.177894 0.209987 0.668188 1.386294 0.331812 3.772589
+-- expect: weibull 0.316198 0.551819 0.731401 2.871692 0.268599 2.144162
+-- expect: binom 0.266828 0.849732 4.000000 0.150268 4.000000
+-- expect: pois 0.184959 0.757576 6.000000 0.242424 7.000000 100.000000
+-- expect: geom 0.105469 0.784000 6.000000 0.216000 6.000000
+-- expect: nbinom 0.040841 0.210305 11.000000 0.789695 15.000000
+-- expect: hyper 0.141414 0.151515 4.000000 0.848485 3.000000
+-- expect: multinom 0.180000
+import Leeai.RStat
+open Leeai Leeai.RStat
+
+def before : Array Float := #[5.1, 4.9, 6.2, 5.8, 6.0, 5.5, 5.3, 6.1, 5.7, 5.9]
+def after : Array Float := #[6.5, 6.8, 5.9, 7.1, 6.4, 6.9, 6.2, 7.0, 6.6, 6.1]
+def xr : Array Float := #[1.0, 2.0, 2.0, 4.0, 5.0, 5.0, 5.0, 8.0]
+
+def L (name : String) (vs : List Float) : IO Unit :=
+  IO.println (name ++ " " ++ " ".intercalate (vs.map (fun v => fmt v 6)))
+
+def N (k : Nat) : Float := k.toFloat
+
+def main : IO Unit := do
+  L "mean sd var" [mean before, sd before, var before]
+  L "median quantile" [median before, quantile before 0.25, quantile before 0.9]
+  L "min max sum prod" [min before, max before, sum before, prod xr]
+  L "cor cov" [cor before after, cov before after]
+  L "skew kurt" [skewness xr, kurtosis xr]
+  L "IQR mad" [IQR xr, mad xr]
+  L "rank" (rank xr).toList
+  L "cumsum" (cumsum (xr.extract 0 4)).toList
+  let X := (Array.range 10).map (fun i => #[before.getD i 0.0, after.getD i 0.0])
+  match covMatrix X, corMatrix X with
+  | .ok c, .ok r => do
+    L "covMatrix" [(c.getD 0 #[]).getD 0 0.0, (c.getD 0 #[]).getD 1 0.0, (c.getD 1 #[]).getD 1 0.0]
+    L "corMatrix01" [(r.getD 0 #[]).getD 1 0.0]
+  | _, _ => IO.println "covMatrix failed"
+  L "lgamma" [lgamma 0.3, lgamma 7.5, lgamma 100.0]
+  L "gamma beta" [gamma 4.5, beta 2.5 3.5, choose 10 3]
+  L "lbeta lchoose" [lbeta 2.5 3.5, lchoose 50 20]
+  L "log1p expm1" [log1p 1e-10 * 1e10, expm1 1e-10 * 1e10]
+  L "norm" [dnorm 0.7 {}, pnorm 1.96 {}, qnorm 0.975 {}, qnorm 0.001 {}]
+  L "norm2" [dnorm 1.0 { mean := 2.0, sd := 3.0 }, pnorm 1.96 { mean := 1.0, sd := 2.0, lowerTail := false },
+    qnorm 0.025 { mean := 1.0, sd := 2.0, lowerTail := false }, pnorm (-3.0) { logP := true },
+    qnorm (-2.0) { logP := true }]
+  L "norm3" [dnorm 0.5 { log := true }, pnorm 8.0 { lowerTail := false } * 1e15]
+  L "lnorm" [dlnorm 2.0 { meanlog := 1.0, sdlog := 0.5 }, plnorm 2.0 { meanlog := 1.0, sdlog := 0.5 },
+    qlnorm 0.3 { meanlog := 1.0, sdlog := 0.5 }, plnorm 4.0 { meanlog := 1.0, sdlog := 0.5, lowerTail := false }]
+  L "unif" [dunif 3.0 { min := 2.0, max := 5.0 }, punif 3.5 { min := 2.0, max := 5.0 },
+    qunif 0.4 { min := 2.0, max := 5.0 }, punif 3.5 { min := 2.0, max := 5.0, lowerTail := false },
+    qunif 0.4 { min := 2.0, max := 5.0, lowerTail := false }]
+  L "exp" [dexp 0.5 { rate := 2.0 }, pexp 0.8 { rate := 2.0 }, qexp 0.9 { rate := 0.5 },
+    pexp 0.8 { rate := 2.0, lowerTail := false }, qexp 0.1 { rate := 2.0, lowerTail := false }]
+  L "gamma" [dgamma 2.5 3.0 { scale := 2.0 }, pgamma 5.0 3.0 { scale := 2.0 }, qgamma 0.7 3.0 { scale := 2.0 },
+    pgamma 5.0 3.0 { scale := 2.0, lowerTail := false }, qgamma 0.05 3.0 { scale := 2.0, lowerTail := false }]
+  L "gamma rate" [dgamma 0.5 2.5 { rate := 4.0 }, pgamma 0.5 2.5 { rate := 4.0 }, qgamma 0.2 0.5 {}]
+  L "beta" [dbeta 0.4 2.0 3.0 {}, pbeta 0.3 2.0 5.0 {}, qbeta 0.3 2.0 5.0 {},
+    pbeta 0.3 2.0 5.0 { lowerTail := false }, qbeta 0.1 2.0 5.0 { lowerTail := false }]
+  L "chisq" [dchisq 2.5 4.0 {}, pchisq 3.5 6.0 {}, qchisq 0.95 5.0 {}, pchisq 3.5 6.0 { lowerTail := false },
+    qchisq 0.01 5.0 { lowerTail := false }]
+  L "t" [dt 0.5 5.0 {}, pt 1.5 7.0 {}, pt (-3.0) 4.0 {}, qt 0.975 9.0 {}, qt 0.995 2.0 {}]
+  L "t2" [pt 2.5 12.0 { lowerTail := false }, qt 0.025 30.0 { lowerTail := false }, qt 0.025 30.0 {},
+    pt (-4.0) 3.0 { logP := true }]
+  L "F" [dF 1.2 5.0 8.0 {}, pF 1.5 4.0 7.0 {}, qF 0.9 3.0 10.0 {}, pF 3.0 4.0 7.0 { lowerTail := false },
+    qF 0.05 2.0 20.0 { lowerTail := false }]
+  L "cauchy" [dcauchy 0.5 {}, pcauchy 1.5 { location := 2.0, scale := 0.5 }, qcauchy 0.75 {},
+    pcauchy 3.0 { lowerTail := false }, qcauchy 0.1 { location := 1.0, scale := 2.0, lowerTail := false }]
+  L "logis" [dlogis 1.2 {}, dlogis 2.0 { location := 3.0, scale := 0.5 }, plogis 0.7 {}, qlogis 0.8 {},
+    plogis 0.7 { lowerTail := false }, qlogis 0.2 { location := 1.0, scale := 2.0, lowerTail := false }]
+  L "weibull" [dweibull 1.5 2.0 {}, dweibull 2.0 3.0 { scale := 2.0 }, pweibull 1.2 1.5 {},
+    qweibull 0.6 2.0 { scale := 3.0 }, pweibull 1.2 1.5 { lowerTail := false },
+    qweibull 0.6 2.0 { scale := 3.0, lowerTail := false }]
+  L "binom" [dbinom 3 10 0.3 {}, pbinom 4 10 0.3 {}, N (qbinom 0.7 10 0.3 {}),
+    pbinom 4 10 0.3 { lowerTail := false }, N (qbinom 0.2 10 0.3 { lowerTail := false })]
+  L "pois" [dpois 2 3.5 {}, ppois 3 2.5 {}, N (qpois 0.8 4.2 {}), ppois 3 2.5 { lowerTail := false },
+    N (qpois 0.1 4.2 { lowerTail := false }), N (qpois 0.5 100.0 {})]
+  L "geom" [dgeom 3 0.25 {}, pgeom 2 0.4 {}, N (qgeom 0.9 0.3 {}), pgeom 2 0.4 { lowerTail := false },
+    N (qgeom 0.1 0.3 { lowerTail := false })]
+  L "nbinom" [dnbinom 4 5 0.3 {}, pnbinom 6 5 0.3 {}, N (qnbinom 0.5 5 0.3 {}),
+    pnbinom 6 5 0.3 { lowerTail := false }, N (qnbinom 0.25 5 0.3 { lowerTail := false })]
+  L "hyper" [dhyper 2 8 4 5 {}, phyper 2 8 4 5 {}, N (qhyper 0.9 8 4 5 {}), phyper 2 8 4 5 { lowerTail := false },
+    N (qhyper 0.5 8 4 5 { lowerTail := false })]
+  L "multinom" [dmultinom #[2, 1, 1] #[0.5, 0.3, 0.2] {}]
