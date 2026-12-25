@@ -1,7 +1,7 @@
 # leeai 路線圖
 
 leeai 是用 Lee 寫的 AI 與科學計算套件：浮點張量、張量運算 IR、自動微分、MLIR 後端，以及建在上面的子套件——
-神經網路（nn）、機器學習（ml，像 scikit-learn）、強化學習環境（world，像 gym）、統計（stat，像 R）、繪圖（plot，
+神經網路（nn）、機器學習（ml，像 scikit-learn）、強化學習環境（world，像 gym）、統計（rstat，API 照 R）、繪圖（plot，
 像 R 的基本繪圖），之後再加上 `leanai/sci` 的其他套件。
 2026-12-25 從 Lee 拆出（Lee roadmap1.x 原 v1.10「MLIR 後端」、v1.11「神經網路套件」與 roadmap.md M13），
 就像作業系統交給 leeos、硬體交給 leeda。Lee 需要改的地方（語言、編譯器、執行時期、效能）寫在
@@ -35,13 +35,17 @@ leeai 是用 Lee 寫的 AI 與科學計算套件：浮點張量、張量運算 I
 |---|---|---|---|---|
 | 核心 | `Leeai.Shape`、`Tensor`、`Linalg`、`Rand`、`Ir`、`Autograd`、`Ops`、`Data`、`Mlir` | 形狀型別張量（像 NumPy）、線性代數、亂數、IR、自動微分、資料檔、MLIR 後端 | `sci/tensor` | numpy |
 | nn | `Leeai.Nn`（`Nn/*`） | 參數、層、損失、最佳化器、編譯成 MLIR 的訓練、模型檔（safetensors、`.pt`） | `ai/irnn` | torch |
-| stat | `Leeai.Stat`（`Stat/*`） | 敘述統計、特殊函數、分布的 d／p／q／r、檢定（t、χ²…）、`lm` | `sci/rstat` | scipy.stats、R |
+| rstat | `Leeai.RStat`（`RStat/*`） | API 照 R（照 `sci/rstat` 的風格：函數名與參數同 R，例如 `mean`、`sd`、`quantile`、`dnorm`／`pnorm`／`qnorm`／`rnorm`、`t.test` 寫成 `tTest` 並印出 R 的 htest 格式）：敘述統計、特殊函數、分布的 d／p／q／r、檢定（t、χ²…）、`lm`；資料是 `Array Float`（R 的數值向量），矩陣運算用核心的張量 | `sci/rstat` | R、scipy.stats |
 | plot | `Leeai.Plot`（`Plot/*`） | SVG 繪圖：`plot`、`lines`、`points`、`abline`、`hist`、`barplot`、`boxplot`；互動 HTML；`showPlots` 用 `Std.Http` 在瀏覽器顯示 | `sci/rplot` | R base graphics、matplotlib |
 | ml | `Leeai.Ml`（`Ml/*`） | 前處理、線性模型、kNN、樸素貝氏、決策樹、隨機森林、SVM、k-means、PCA、交叉驗證、指標、圖 | `ai/ml` | scikit-learn |
 | world | `Leeai.World`（`World/*`） | 環境（CartPole、FrozenLake…）、像 `gym.make` 的介面、文字與瀏覽器動畫、強化學習 agent（Q-learning、REINFORCE／PPO） | `ai/world` | gymnasium |
 
-相依關係：核心 ← nn、stat；stat ← plot；核心、stat、plot ← ml；核心、nn、plot ← world。核心不依賴任何子套件。
-nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他子套件各用自己的命名空間（`Leeai.Stat`、`Leeai.Ml`…）。
+相依關係：核心 ← nn、rstat；rstat ← plot；核心、rstat、plot ← ml；核心、nn、plot ← world。核心不依賴任何子套件。
+nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他子套件各用自己的命名空間（`Leeai.RStat`、`Leeai.Ml`…）。
+
+另有 `Leeai.Exact`（`Exact/*`）：從 Lee 移交的 `Std.Tensor`（任意純量型別、形狀在型別裡的 `Vec`／`Matrix`／`Tensor`，
+附已證明的定律）、`Std.TensorAD`（整數矩陣的反向自動微分）、`Std.Nn`（定點數的全連接層）。用於精確計算、教學與證明
+（v0.6 把 IR 的 VJP 對應到它）；快的浮點張量是 `Leeai.Tensor`。不依賴其他 leeai 模組。
 
 之後再加的 `sci` 套件（排在 v0.20 以後，順序可調）：`opt`（梯度法、爬山、模擬退火、基因演算法、LP、MILP）、
 `graph`（圖與演算法，附證明）、`sym`（符號計算：化簡、微分、積分、解方程；DE、NM、QM 等應用）、`anim`（動畫場景）。
@@ -62,11 +66,11 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.9 | MLIR 後端 I（提前，使用者要求；本機已有 Homebrew LLVM 22 的 `mlir-opt`／`mlir-runner`）：IR 的前向圖降到 `linalg`／`tensor`／`arith`／`math`，經 LLVM 跑在 CPU；結果與 Lee 直譯器比對（`Leeai.Mlir`：所有 IR 運算，含 conv／pool（`linalg.conv_2d_nchw_fchw`、`pooling_nchw_*`）與 softmax；輸出以 `arith.bitcast` 印成 64 位元，`tests/mlir.lee` 誤差 < 1e-12） | ✅ |
 | v0.10 | MLIR 後端 II：反向傳播也成為 IR（`gradNodes` 以既有運算加上 `…Back` 運算產生梯度節點，`tests/gradir.lee` 與 `backward` 完全相同，`tests/mlir.lee` 編譯後也相同）；整個訓練（取批次、前向、反向、SGD／Adam／AdamW 更新）編譯成一個帶 `scf.for` 的 MLIR 程式（`Leeai.Mlir.train`，`tests/mlirtrain.lee` 每步損失與最終參數與 Lee 迴圈相同）；`examples/mnist_mlir.lee`：與 `mnist_mlp.lee` 相同的每個 epoch 損失（1.393、0.519、0.363、0.288）與測試準確率 0.853，總時間 7 秒（直譯器原生 384 秒，約 55 倍；其中 mlir-runner `-O3` 約 1.2 秒） | ✅ |
 | v0.11 | CNN：`Conv2d` 層（stride、padding、每通道偏差 `V.addChannel`）、MaxPool／AvgPool、`V.flattenBatch`；`LeNet`（ReLU、max pooling）；`tests/mlirtrain.lee` 的小 CNN 經 MLIR 訓練與 Lee 迴圈逐步相同；`examples/lenet.lee`：2000 張 MNIST、4 個 epoch，損失 1.861→0.249，測試準確率 0.906，總時間 18 秒（MLIR 訓練約 10 秒） | ✅ |
-| v0.12 | 套件分層：核心與 `Nn/` 分開（`Nn.lee`→`Nn/Layers.lee`、`Optim`、`MlirTrain`→`Nn/Train`、`Safetensors`、`Pt` 移入 `Nn/`），建立 `Stat`、`Plot`、`Ml`、`World` 的骨架與總匯入模組；`test.sh` 依子套件分組；AGENTS.md 的模組圖 | ⬜ |
+| v0.12 | 套件分層：核心與 `Nn/` 分開（`Nn.lee`→`Nn/Layers.lee`、`Optim`、`MlirTrain`→`Nn/Train`、`Safetensors`、`Pt` 移入 `Nn/`），建立 `RStat`、`Plot`、`Ml`、`World` 的骨架與總匯入模組；`test.sh` 依子套件分組；AGENTS.md 的模組圖 | ⬜ |
 | v0.13 | 張量補齊（NumPy 對照，`sci/tensor` 的 Shape／UFunc）：`linspace`、`eye`、`diag`、`concatenate`、`slice`、`tile`、`flip`、`roll`、`triu`／`tril`、`pad`；比較與布林遮罩（`where`、`any`／`all`、`nonzero`）；`var`／`std`／`cov`；以 numpy 產生的參考值測試 | ⬜ |
 | v0.14 | 線性代數 `Leeai.Linalg`（`sci/tensor` 的 Matrix／Decomp）：`det`、`inv`、`solve`（部分主元）、Cholesky、LU、QR、對稱矩陣特徵值（Jacobi）、SVD、一般特徵值；與 numpy.linalg 比對 | ⬜ |
-| v0.15 | stat I（`sci/rstat`）：敘述統計（`mean`、`var`、`sd`、`median`、`quantile`、`cov`、`cor`）、特殊函數（`lgamma`、不完全 beta／gamma）、分布的 d／p／q／r（常態、t、χ²、F、指數、均勻、gamma、beta、Weibull、logistic、Cauchy、二項、Poisson、幾何、負二項）、`t.test`（單樣本、雙樣本、Welch、成對）與 R 風格輸出；與 scipy.stats 比對 | ⬜ |
-| v0.16 | plot（`sci/rplot`）：SVG 的 `plot`／`lines`／`points`／`abline`／`hist`／`barplot`／`boxplot`（用 stat 的分位數），座標軸與刻度、圖例、多圖；`saveSvg`、互動 HTML（hover、縮放）、`showPlots`（`Std.Http`）；nn 的訓練曲線改用它畫 | ⬜ |
+| v0.15 | rstat（`sci/rstat`，API 照 R）：敘述統計（`mean`、`var`、`sd`、`median`、`quantile`（R 的 type 7）、`cov`、`cor`、`summary`）、特殊函數（`lgamma`、不完全 beta／gamma）、分布的 d／p／q／r（`dnorm`／`pnorm`／`qnorm`／`rnorm`，以及 t、chisq、f、exp、unif、gamma、beta、weibull、logis、cauchy、binom、pois、geom、nbinom，參數名與預設值同 R，例如 `lower.tail`、`log.p`）、`t.test`（單樣本、雙樣本、Welch、等變異、成對，三種對立假設）與 R 的 htest 輸出格式、`format`／`format.pval`；以 R 的公式與 scipy.stats 的數值比對 | ⬜ |
+| v0.16 | plot（`sci/rplot`）：SVG 的 `plot`／`lines`／`points`／`abline`／`hist`／`barplot`／`boxplot`（用 rstat 的分位數），座標軸與刻度、圖例、多圖；`saveSvg`、互動 HTML（hover、縮放）、`showPlots`（`Std.Http`）；nn 的訓練曲線改用它畫 | ⬜ |
 | v0.17 | ml I（`ai/ml`）：指標（accuracy、MSE、MAE、R²、混淆矩陣、precision／recall／F1、classification report）、前處理（StandardScaler、MinMaxScaler、多項式特徵、`trainTestSplit`）、資料集（iris、`makeBlobs`／`makeMoons`／`makeRegression`）、LinearRegression、Ridge、Lasso、LogisticRegression（用 nn 的自動微分與最佳化器）、kNN、GaussianNB；模型的特徵數在型別裡；與 scikit-learn 比對 | ⬜ |
 | v0.18 | ml II：決策樹（CART、Gini）、隨機森林、LinearSVC、k-means（k-means++）、PCA（用 Linalg 的對稱特徵值）、k-fold／分層 k-fold、`crossValScore`、`gridSearch`；ml 的圖（散佈、迴歸線、群集、決策邊界）用 plot 畫 | ⬜ |
 | v0.19 | world I（`ai/world`）：`Space`（離散、box）、純函數環境 CartPole-v1、FrozenLake-v1（打滑）、像 `gym.make` 的有狀態介面（`IO.Ref`）、文字渲染與瀏覽器動畫（HTML）；同樣的動作序列下 CartPole 軌跡與 gymnasium 相同；FrozenLake 的表格 Q-learning | ⬜ |
@@ -77,13 +81,13 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.24 | 字元級 GPT：多頭、多層、temperature、top-k 取樣（單頭版本已在 `examples/gpt.lee`） | 🔶 |
 | v0.25 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |
 | v0.26 | GPT-2 small 推論：載入 safetensors 權重，輸出與參考實作相同的 token | ⬜ |
-| v0.27 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上）；ml／stat 的小性質（例如標準化後平均為 0） | ⬜ |
+| v0.27 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上）；ml／rstat 的小性質（例如標準化後平均為 0） | ⬜ |
 | v0.28 | GPU：MLIR `gpu` dialect（這台 iMac 上是 Metal 或 Vulkan，安裝工具鏈前先問）；裝置記憶體與傳輸 | ⬜ |
 | v0.29+ | `sci` 的其他套件，每個一版：opt、graph、sym、anim（見「套件」） | ⬜ |
 
 **驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；GPT-2 small 推論與
-參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；stat、ml、world 的結果
-與 scipy、scikit-learn、gymnasium 在同樣的輸入下相同（浮點誤差內）；每個子套件有測試與範例。
+參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；rstat、ml、world 的結果
+與 R／scipy、scikit-learn、gymnasium 在同樣的輸入下相同（浮點誤差內）；每個子套件有測試與範例。
 
 ## 決策紀錄
 
@@ -94,6 +98,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | 2026-12-25 | MLIR 後端提前到 v0.9–v0.10（使用者要求「記得要支援 MLIR」）：本機已有 MLIR，不必安裝；它同時解決純 Lee 計算太慢的問題，C 核心（v0.7）改為等 Lee 的 FFI 需求 |
 | 2026-12-25 | v0.10：資料以整數 `dense` 常數嵌入 MLIR 程式、每步的批次順序與學習率也是常數，訓練迴圈整個在 MLIR 裡跑，Lee 只負責產生程式與讀回結果；追蹤改用只記錄節點的 tape（`Tape.recordOnly`），不在直譯器裡計算 |
 | 2026-12-25 | 模型存檔加上 PyTorch `.pt` 格式（使用者要求）：zip 用 Lee 的 `Std.Zip`（使用者要求 zip 由 Lee 做，不在 leeai 實作；對齊需求為 lee-requests #10），pickle 在 `Leeai.Pt` 讀寫；與 torch 2.12.1 互相讀寫驗證；範例 `demo.lee`、`gpt.lee` 參考 irnn 的範例 |
-| 2026-12-25 | 擴大範圍（使用者要求）：除了 nn，加上 ml（像 scikit-learn）、world（像 gym）、stat（`sci/rstat`）、plot（`sci/rplot`），之後再加 `sci` 的其他套件；張量部分由核心擴充（`sci/tensor` 的功能補進 `Leeai.Tensor`／`Linalg`），不另立套件；原 v0.12–v0.18 順延為 v0.22–v0.28。本機的 numpy、scipy、scikit-learn、gymnasium 當參考答案 |
+| 2026-12-25 | 擴大範圍（使用者要求）：除了 nn，加上 ml（像 scikit-learn）、world（像 gym）、rstat（`sci/rstat`，使用者要求名稱用 rstat、API 照 R）、plot（`sci/rplot`），之後再加 `sci` 的其他套件；張量部分由核心擴充（`sci/tensor` 的功能補進 `Leeai.Tensor`／`Linalg`），不另立套件；原 v0.12–v0.18 順延為 v0.22–v0.28。本機的 numpy、scipy、scikit-learn、gymnasium 當參考答案 |
+| 2026-12-25 | 接手 Lee 的 `Std.Tensor`、`Std.TensorAD`、`Std.Nn`（使用者決定；Lee 凍結自己的副本、2.0 移除）：放在 `Leeai.Exact`，與浮點的 `Leeai.Tensor` 分開（用途不同：精確計算與證明），換命名空間避免與 Lee 凍結的頂層 `Vec`／`Matrix`／`Tensor` 衝突；測試 `tests/exact_*.lee`、`tests/reject/exact_shape.lee`（`lee test` 會檢查 `-- error:` 檔案確實編譯失敗）、範例 `examples/exact_xor.lee` |
 | 2026-12-25 | 改用發佈版 lee 1.3.0（PATH 上）測試；它沒有二進位檔 I/O，以 `xxd` 繞過 |
 | 2026-12-25 | 自動微分先用追蹤式 tape（`G` monad）而不是編譯器轉換：不必改 Lee，tape 本身就是後端要編譯的 IR |

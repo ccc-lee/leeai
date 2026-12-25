@@ -1,10 +1,11 @@
 #!/bin/sh
-# leeai's tests: `lee test` runs every tests/**/*.lee (its `-- expect:` lines), then every
+# leeai's tests: `lee test` runs every tests/**/*.lee (its `-- expect:` lines; a file starting with `-- error: …`,
+# as in tests/reject/, must fail to compile with that message), then every
 # examples/*.lee is built natively (`lee build`, the VM is too slow for training) and must print its
 # `-- expect:` lines.
 # An example marked `-- leeai: slow` runs only with --all; one marked `-- needs: DIR` is skipped when DIR
 # is missing (data/ is downloaded by scripts/, not committed).
-# LEE: the lee executable (default: lee on PATH, Lee 1.3 or newer).
+# LEE: the lee executable (default: lee on PATH, Lee 1.4.4 or newer).
 set -e
 cd "$(dirname "$0")"
 LEE="${LEE:-lee}"

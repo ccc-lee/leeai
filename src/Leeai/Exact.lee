@@ -1,0 +1,8 @@
+/-! leeai.exact: tensors over any scalar type with their shapes in the types — `Vec α n`, `Matrix α m n`,
+`Tensor α [d₀, …]` (inductive vectors, with proved laws) — reverse-mode AD over integer matrices
+(`TensorAD`) and fixed-point dense layers (`Nn`). For exact arithmetic (`Int`, `Rat`), teaching and proofs;
+`Leeai.Tensor` is the fast `Float` tensor. Taken over from Lee's `Std.Tensor`, `Std.TensorAD` and `Std.Nn`
+(frozen in Lee since 2026-12-25). -/
+import Leeai.Exact.Tensor
+import Leeai.Exact.TensorAD
+import Leeai.Exact.Nn

@@ -10,6 +10,9 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `Op.vjp` (reverse rules); `Autograd.lee` the tracing tape (`G` monad, `V s` nodes, `backward`, `gradError`).
   A new op needs: a kernel in `Tensor.lee`, `Op` constructor + `eval` + `vjp` in `Ir.lee`, a `V.*` wrapper, and a
   line in `tests/grad.lee`; also `Op.jvp` and a wrapper in `Ops.lee` (`tests/forward.lee`).
+- `Exact.lee` (`Exact/Tensor`, `TensorAD`, `Nn`): taken over from Lee's `Std.Tensor`/`TensorAD`/`Nn` (frozen in Lee);
+  inductive `Vec α n`, `Matrix α m n`, `Tensor α [dims]` over any scalar, integer AD, fixed-point layers, in namespace
+  `Leeai.Exact` (no clash with Lee's top-level copies). `tests/reject/*.lee` start with `-- error: …` and must fail.
 - `Ops.lee`: `TensorOps m T` (instances `Id Tensor` = eval, `Id Dual` = forward, `G V` = reverse); generic
   functions are wrapped as `ScalarFn s` (`⟨f⟩`) and run with `.eval`, `.jvp`, `.grad`.
 - `Nn.lee`: `Store` of parameters, handles `P s` (a training tape starts with every parameter as a leaf, so
