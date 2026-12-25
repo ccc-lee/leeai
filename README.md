@@ -1,6 +1,6 @@
 # leeai
 
-AI written in [Lee](https://github.com/ccc2027/lee): float tensors whose shapes are in their types,
+AI written in [Lee](https://github.com/ccc-lee/lee): float tensors whose shapes are in their types,
 a tensor op IR, automatic differentiation, an MLIR backend that compiles whole training runs, and a
 neural-network library.
 

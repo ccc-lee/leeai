@@ -35,7 +35,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   natively by `test.sh` and must print their `-- expect:` lines (the spiral example takes ~30 s native, far
   longer on the debug VM). Print floats rounded (`Leeai.fmt`) so outputs are stable.
 - Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH: the released Lee 1.4.4, installed with
-  `cargo install --git https://github.com/ccc2027/lee --tag v1.4.4 lee`; `LEE=…/lee/target/debug/lee` tries the
+  `cargo install --git https://github.com/ccc-lee/lee --tag v1.4.4 lee`; `LEE=…/lee/target/debug/lee` tries the
   newest unreleased Lee, whose debug VM is much slower). Keep test sizes tiny; use `lee build` for anything heavy.
 - Never edit the lee repo: write needs into `doc/lee-requests.md` and work around them.
 - Machine: 8 GB iMac, no NVIDIA GPU. Datasets and weights may be downloaded without asking (user, 2026-12-25);
