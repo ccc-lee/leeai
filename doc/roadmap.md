@@ -85,7 +85,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.28 | 證明 II（`Proofs2.lee`，在 `Rat` 上，`lee report`：沒有公理）：減去平均後總和為 0，再乘上任何比例仍然平均為 0（LayerNorm 去掉仿射部分、rstat 的 `scale`、ml 的 `StandardScaler`）；對任何恆正且 `E (a + b) = E a * E b` 的函數（像 `exp`），softmax 的機率和為 1、所有 logit 加同一個常數不改變結果（實作減去最大值的理由）；`tests/proofs2.lee` 把定理套用到具體向量。只用 Lee 1.4.4 的戰術（`ring`、`linarith`；`field_simp` 要 1.5） | ✅ |
 | v0.29 | 整張圖在 GPU 上：IREE 的 Metal 後端（輸入就是現有的 linalg MLIR；需要安裝 IREE，先問使用者）或 MLIR `gpu` dialect → SPIR-V → MSL；與 v0.13 的 MPS 路線比較 | ⬜ |
 | v0.30 | opt（`sci/opt`，`Opt/`）：梯度下降（含動量）、Adam、中央差分梯度與 leeai 自動微分的梯度（`gradAD`）、離散與連續爬山法（隨機重啟）、模擬退火、實數編碼基因演算法、LP（兩階段單形法、Bland 規則：最優／不可行／無界）、MILP（LP 鬆弛上的分支定界）；`tests/opt.lee`：LP 與 MILP 的解與 scipy 1.18 的 `linprog`／`milp` 相同，Rosenbrock 用自動微分梯度加 Adam 收斂到 (1, 1)，Rastrigin 上退火與基因演算法接近 0 | ✅ |
-| v0.31 | graph（使用者要求，像 networkx；`sci/graph`）：`Graph`／`DiGraph`（加權）、BFS／DFS、最短路徑（Dijkstra、Bellman-Ford、Floyd–Warshall）、最小生成樹、拓撲排序、連通／強連通分量、最大流、PageRank、中心性、圖產生器；與 networkx 比對；附證明 | ⬜ |
+| v0.31 | graph（使用者要求，像 networkx；`Graph/`）：`Graph`（有向／無向、加權、鄰接依插入順序）、產生器（complete、path、cycle、star、grid、G(n, p)）、BFS、DFS 前序、Dijkstra、Bellman-Ford（負環）、Floyd–Warshall、A*、Kruskal 最小生成樹、Kahn 拓撲排序、連通與強連通（Kosaraju）分量、Edmonds–Karp 最大流、PageRank、度數／接近／介數（Brandes）中心性、聚集係數；`tests/graph.lee` 的 18 項結果都與 networkx 3.7 相同；證明（`Graph/Proofs.lee`，沒有公理）：每條邊滿足 `d v ≤ d u + 1` 的距離證書使任何路徑長度不小於 `d`，`checkShortest` 把 BFS 的輸出變成經過檢查的證書，所以傳回的路徑是最短的 | ✅ |
 | v0.32 | sym（使用者要求，像 sympy；`sci/sym`）：符號運算式、化簡、展開、微分、積分（多項式、基本函數）、解方程（一次、二次、線性方程組）、代入與求值、極限與級數（泰勒）、印出（文字、LaTeX）；與 sympy 比對；應用（DE、數值方法） | ⬜ |
 | v0.33 | anim（`sci/anim`）：動畫場景，輸出 HTML／SVG | ⬜ |
 

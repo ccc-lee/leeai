@@ -1,0 +1,94 @@
+/-! Proofs about shortest-path certificates, on graphs given as edge lists. A distance labelling `d` with
+`d v ≤ d u + 1` on every edge (checked by `certOk`) bounds every path: the last node's label is at most
+the first's plus the number of steps. So if `d s = 0` and BFS returns a path to `t` with `d t` steps, no
+path is shorter: `checkShortest` turns BFS's output into such a certificate and checks it. -/
+import Std.Arith
+import Leeai.Graph.Algorithms
+
+namespace Leeai.Graph.Proofs
+
+def adjacent : List (Nat × Nat) → Nat → Nat → Bool
+  | [], _, _ => false
+  | e :: es, u, v => (e.1 == u && e.2 == v) || adjacent es u v
+
+def isPath (es : List (Nat × Nat)) : List Nat → Bool
+  | a :: b :: rest => adjacent es a b && isPath es (b :: rest)
+  | _ => true
+
+def lastOr : List Nat → Nat → Nat
+  | [], d => d
+  | x :: xs, _ => lastOr xs x
+
+def certOk (d : Nat → Nat) : List (Nat × Nat) → Bool
+  | [] => true
+  | e :: es => decide (d e.2 ≤ d e.1 + 1) && certOk d es
+
+theorem band_l {a b : Bool} (h : (a && b) = true) : a = true := by
+  cases a with
+  | true => rfl
+  | false => exact h
+
+theorem band_r {a b : Bool} (h : (a && b) = true) : b = true := by
+  cases a with
+  | true => exact h
+  | false => exact (Bool.false_ne_true h).elim
+
+theorem bor {a b : Bool} (h : (a || b) = true) : a = true ∨ b = true := by
+  cases a with
+  | true => exact Or.inl rfl
+  | false => exact Or.inr h
+
+theorem cert_edge (d : Nat → Nat) (u v : Nat) : (es : List (Nat × Nat)) →
+    certOk d es = true → adjacent es u v = true → d v ≤ d u + 1
+    unfolding certOk adjacent
+  | [], _, h => by
+    show d v ≤ d u + 1
+    cases h
+  | e :: es, hc, ha => by
+    have hc1 : decide (d e.2 ≤ d e.1 + 1) = true := band_l hc
+    have hc2 : certOk d es = true := band_r hc
+    have ha' : (e.1 == u && e.2 == v) = true ∨ adjacent es u v = true := bor ha
+    cases ha' with
+    | inl h =>
+      have eu : e.1 = u := Nat.eq_of_beq_eq_true e.1 u (band_l h)
+      have ev : e.2 = v := Nat.eq_of_beq_eq_true e.2 v (band_r h)
+      have hd : d e.2 ≤ d e.1 + 1 := of_decide_eq_true hc1
+      rw [eu, ev] at hd
+      exact hd
+    | inr h => exact cert_edge d u v es hc2 h
+
+/-- Along a path, a certificate grows by at most one per step. -/
+theorem cert_path (d : Nat → Nat) (es : List (Nat × Nat)) (hc : certOk d es = true) :
+    (p : List Nat) → (a : Nat) → isPath es (a :: p) = true → d (lastOr p a) ≤ d a + p.length
+    unfolding isPath lastOr List.length
+  | [], a, _ => by
+    show d a ≤ d a + 0
+    omega
+  | b :: rest, a, h => by
+    have e1 := cert_edge d a b es hc (band_l h)
+    have ih := cert_path d es hc rest b (band_r h)
+    show d (lastOr rest b) ≤ d a + (rest.length + 1)
+    omega
+
+/-- With `d s = 0`, every path from `s` to `t` takes at least `d t` steps. -/
+theorem path_lower_bound (d : Nat → Nat) (es : List (Nat × Nat)) (hc : certOk d es = true) (s : Nat) (hs : d s = 0)
+    (p : List Nat) (hp : isPath es (s :: p) = true) : d (lastOr p s) ≤ p.length := by
+  have h := cert_path d es hc p s hp
+  omega
+
+/-- The directed edge list of a graph (undirected edges both ways). -/
+def edgePairs (g : Graph) : List (Nat × Nat) :=
+  (List.range g.n).foldl (fun acc u => acc ++ (g.neighbors u).toList.map (fun v => (u, v))) []
+
+/-- BFS's path from `s` to `t` together with a checked certificate (BFS distances, unreachable nodes
+labelled `n`): when this is `some p`, `p` is a path of `p.length - 1` steps and, by `path_lower_bound`,
+a shortest one. -/
+def checkShortest (g : Graph) (s t : Nat) : Option (List Nat) :=
+  let b := bfs g s
+  let d := fun (v : Nat) => (b.dist.getD v none).getD g.n
+  let es := edgePairs g
+  match shortestPathUnweighted g s t with
+  | some (x :: p) => if x == s && d s == 0 && certOk d es && isPath es (x :: p) && d (lastOr p x) == p.length then some (x :: p) else none
+  | _ => none
+
+end Leeai.Graph.Proofs

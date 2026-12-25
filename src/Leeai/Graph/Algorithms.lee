@@ -1,0 +1,276 @@
+/-! Graph algorithms with networkx's names and conventions (unweighted algorithms ignore weights;
+weighted ones read the edge weight). Loops are written as folds or fuel-bounded recursion over small
+pure steps. -/
+import Leeai.Graph.Basic
+
+namespace Leeai.Graph
+
+def inf : Float := 1.0e300
+
+/-! ## Breadth- and depth-first search -/
+
+structure Bfs where
+  order : Array Nat
+  dist : Array (Option Nat)
+  parent : Array (Option Nat)
+
+def bfsVisit (g : Graph) (u : Nat) (st : Bfs × List Nat) : Bfs × List Nat :=
+  let du := (st.1.dist.getD u none).getD 0
+  (g.neighbors u).foldl (fun (acc : Bfs × List Nat) v =>
+    if (acc.1.dist.getD v none).isSome then acc else
+    (⟨acc.1.order.push v, acc.1.dist.set! v (some (du + 1)), acc.1.parent.set! v (some u)⟩, acc.2 ++ [v])) st
+
+def bfsGo (g : Graph) : Nat → Bfs × List Nat → Bfs
+  | 0, st => st.1
+  | fuel + 1, (b, q) =>
+    match q with
+    | [] => b
+    | u :: rest => bfsGo g fuel (bfsVisit g u (b, rest))
+
+/-- Breadth-first search from `s`: visiting order, hop distances, BFS-tree parents. -/
+def bfs (g : Graph) (s : Nat) : Bfs :=
+  if s ≥ g.n then ⟨Array.empty, Array.mkArray g.n none, Array.mkArray g.n none⟩ else
+  bfsGo g (g.n + 1) (⟨#[s], (Array.mkArray g.n none).set! s (some 0), Array.mkArray g.n none⟩, [s])
+
+/-- Depth-first preorder from `s` (networkx's `dfs_preorder_nodes`, neighbours in insertion order). -/
+def dfsGo (g : Graph) : Nat → Nat → Array Bool × Array Nat → Array Bool × Array Nat
+  | 0, _, st => st
+  | fuel + 1, u, st =>
+    if st.1.getD u true then st else
+    (g.neighbors u).foldl (fun acc v => dfsGo g fuel v acc) (st.1.set! u true, st.2.push u)
+
+def dfsPreorder (g : Graph) (s : Nat) : Array Nat := (dfsGo g (g.n + 1) s (Array.mkArray g.n false, Array.empty)).2
+
+/-- Postorder (finishing order) over all nodes, for Kosaraju. -/
+def postGo (g : Graph) : Nat → Nat → Array Bool × Array Nat → Array Bool × Array Nat
+  | 0, _, st => st
+  | fuel + 1, u, st =>
+    if st.1.getD u true then st else
+    let r := (g.neighbors u).foldl (fun acc v => postGo g fuel v acc) (st.1.set! u true, st.2)
+    (r.1, r.2.push u)
+
+def finishOrder (g : Graph) : Array Nat :=
+  ((List.range g.n).foldl (fun acc u => postGo g (g.n + 1) u acc) (Array.mkArray g.n false, Array.empty)).2
+
+/-- The path `s … t` following `parent` links back from `t`. -/
+def pathTo (parent : Array (Option Nat)) (s t : Nat) (fuel : Nat) : Option (List Nat) :=
+  ((List.range fuel).foldl (fun (acc : Option (List Nat) × Bool) _ =>
+    if acc.2 then acc else
+    match acc.1 with
+    | none => acc
+    | some [] => (none, true)
+    | some (u :: p) =>
+      if u == s then (some (u :: p), true)
+      else match parent.getD u none with
+        | some v => (some (v :: u :: p), false)
+        | none => (none, true)) (some [t], false)).1
+
+def shortestPathUnweighted (g : Graph) (s t : Nat) : Option (List Nat) :=
+  let b := bfs g s
+  if (b.dist.getD t none).isNone then none else pathTo b.parent s t (g.n + 1)
+
+/-! ## Weighted shortest paths -/
+
+structure Sssp where
+  dist : Array Float
+  pred : Array (Option Nat)
+
+/-- The unvisited node with the smallest finite distance. -/
+def closest (dist : Array Float) (done : Array Bool) : Option Nat :=
+  ((List.range dist.size).foldl (fun (acc : Option Nat × Float) u =>
+    if done.getD u true then acc else
+    let d := dist.getD u inf
+    if d < acc.2 then (some u, d) else acc) (none, inf)).1
+
+def relax (g : Graph) (u : Nat) (st : Sssp) : Sssp :=
+  let du := st.dist.getD u inf
+  (g.adjOf u).foldl (fun (acc : Sssp) e =>
+    if du + e.2 < acc.dist.getD e.1 inf then ⟨acc.dist.set! e.1 (du + e.2), acc.pred.set! e.1 (some u)⟩ else acc) st
+
+def dijkstraGo (g : Graph) : Nat → Sssp × Array Bool → Sssp
+  | 0, st => st.1
+  | fuel + 1, (st, done) =>
+    match closest st.dist done with
+    | none => st
+    | some u => dijkstraGo g fuel (relax g u st, done.set! u true)
+
+/-- Dijkstra from `s` (non-negative weights): distances (`inf` if unreachable) and predecessors. -/
+def dijkstra (g : Graph) (s : Nat) : Sssp :=
+  dijkstraGo g (g.n + 1) (⟨(Array.mkArray g.n inf).set! s 0.0, Array.mkArray g.n none⟩, Array.mkArray g.n false)
+
+def shortestPath (g : Graph) (s t : Nat) : Option (List Nat × Float) :=
+  let r := dijkstra g s
+  if r.dist.getD t inf ≥ inf then none else (pathTo r.pred s t (g.n + 1)).map (fun p => (p, r.dist.getD t inf))
+
+/-- Bellman–Ford from `s`: `none` if a negative cycle is reachable. -/
+def bellmanFord (g : Graph) (s : Nat) : Option Sssp :=
+  let es := g.edges.toList ++ (if g.directed then [] else g.edges.toList.map (fun e => (e.2.1, e.1, e.2.2)))
+  let step := fun (st : Sssp) => es.foldl (fun (acc : Sssp) e =>
+    let du := acc.dist.getD e.1 inf
+    if du < inf && du + e.2.2 < acc.dist.getD e.2.1 inf then ⟨acc.dist.set! e.2.1 (du + e.2.2), acc.pred.set! e.2.1 (some e.1)⟩ else acc) st
+  let st := (List.range (g.n - 1)).foldl (fun st _ => step st) ⟨(Array.mkArray g.n inf).set! s 0.0, Array.mkArray g.n none⟩
+  if es.any (fun e => st.dist.getD e.1 inf < inf && st.dist.getD e.1 inf + e.2.2 < st.dist.getD e.2.1 inf - 1e-12) then none else some st
+
+/-- All-pairs distances by Floyd–Warshall (`inf` where unreachable). -/
+def floydWarshall (g : Graph) : Array (Array Float) :=
+  let d0 := (Array.range g.n).map (fun u => (Array.range g.n).map (fun v =>
+    if u == v then 0.0 else ((g.adjOf u).filter (fun e => e.1 == v)).foldl (fun m e => Float.min m e.2) inf))
+  (List.range g.n).foldl (fun (d : Array (Array Float)) k =>
+    let dk := d.getD k Array.empty
+    d.map (fun row => let dik := row.getD k inf; (Array.range row.size).map (fun j => Float.min (row.getD j inf) (dik + dk.getD j inf)))) d0
+
+/-- A* from `s` to `t` with an admissible `heuristic`; Dijkstra when it is 0. -/
+def astarGo (g : Graph) (t : Nat) (h : Nat → Float) : Nat → Sssp × Array Bool → Sssp
+  | 0, st => st.1
+  | fuel + 1, (st, done) =>
+    let pick := ((List.range st.dist.size).foldl (fun (acc : Option Nat × Float) u =>
+      if done.getD u true then acc else
+      let f := st.dist.getD u inf + h u
+      if st.dist.getD u inf < inf && f < acc.2 then (some u, f) else acc) (none, inf)).1
+    match pick with
+    | none => st
+    | some u => if u == t then st else astarGo g t h fuel (relax g u st, done.set! u true)
+
+def astarPath (g : Graph) (s t : Nat) (heuristic : Nat → Float) : Option (List Nat × Float) :=
+  let r := astarGo g t heuristic (g.n + 1) (⟨(Array.mkArray g.n inf).set! s 0.0, Array.mkArray g.n none⟩, Array.mkArray g.n false)
+  if r.dist.getD t inf ≥ inf then none else (pathTo r.pred s t (g.n + 1)).map (fun p => (p, r.dist.getD t inf))
+
+/-! ## Spanning trees, orderings, components -/
+
+def find (parent : Array Nat) (u : Nat) : Nat :=
+  (List.range parent.size).foldl (fun x _ => parent.getD x x) u
+
+/-- Kruskal's minimum spanning forest (undirected): its edges (by weight, stable) and total weight. -/
+def minimumSpanningTree (g : Graph) : List (Nat × Nat × Float) × Float :=
+  let es := g.edges.toList.mergeSort (fun a b => a.2.2 ≤ b.2.2)
+  let r := es.foldl (fun (acc : Array Nat × List (Nat × Nat × Float) × Float) e =>
+    let ru := find acc.1 e.1
+    let rv := find acc.1 e.2.1
+    if ru == rv then acc else (acc.1.set! ru rv, acc.2.1 ++ [e], acc.2.2 + e.2.2)) (Array.range g.n, [], 0.0)
+  (r.2.1, r.2.2)
+
+/-- Kahn's algorithm (smallest ready node first); `none` if there is a cycle. -/
+def topologicalSort (g : Graph) : Option (List Nat) :=
+  let indeg := (Array.range g.n).map (fun u => g.inDegree u)
+  let r := (List.range g.n).foldl (fun (acc : Array Nat × List Nat × Array Bool) _ =>
+    match (List.range g.n).find? (fun u => !acc.2.2.getD u true && acc.1.getD u 1 == 0) with
+    | none => acc
+    | some u => ((g.neighbors u).foldl (fun d v => d.set! v (d.getD v 1 - 1)) acc.1, acc.2.1 ++ [u], acc.2.2.set! u true))
+    (indeg, [], Array.mkArray g.n false)
+  if r.2.1.length == g.n then some r.2.1 else none
+
+def isDirectedAcyclic (g : Graph) : Bool := g.directed && (topologicalSort g).isSome
+
+/-- Components of an undirected graph (each sorted, ordered by smallest node). -/
+def connectedComponents (g : Graph) : List (List Nat) :=
+  let u := g.toUndirected
+  ((List.range g.n).foldl (fun (acc : Array Bool × List (List Nat)) s =>
+    if acc.1.getD s true then acc else
+    let c := (bfs u s).order
+    (c.foldl (fun seen v => seen.set! v true) acc.1, acc.2 ++ [c.toList.mergeSort (· ≤ ·)])) (Array.mkArray g.n false, [])).2
+
+def isConnected (g : Graph) : Bool := g.n > 0 && (connectedComponents g).length == 1
+
+/-- Strongly connected components (Kosaraju; each sorted, ordered by smallest node). -/
+def stronglyConnectedComponents (g : Graph) : List (List Nat) :=
+  let order := (finishOrder g).reverse
+  let rg := g.reverse
+  let comps := (order.foldl (fun (acc : Array Bool × List (List Nat)) s =>
+    if acc.1.getD s true then acc else
+    let r := postGo rg (g.n + 1) s (acc.1, Array.empty)
+    (r.1, acc.2 ++ [r.2.toList.mergeSort (· ≤ ·)])) (Array.mkArray g.n false, [])).2
+  comps.mergeSort (fun a b => a.headD 0 ≤ b.headD 0)
+
+/-! ## Flows and rankings -/
+
+/-- Edmonds–Karp maximum flow from `s` to `t` (capacities are weights; parallel edges add up). -/
+def augment (cap : Array (Array Float)) (s t n : Nat) : Option (List Nat) :=
+  let bfsCap := (List.range (n + 1)).foldl (fun (acc : Array (Option Nat) × List Nat) _ =>
+    match acc.2 with
+    | [] => acc
+    | u :: rest =>
+      (List.range n).foldl (fun (a : Array (Option Nat) × List Nat) v =>
+        if v != s && (a.1.getD v none).isNone && (cap.getD u Array.empty).getD v 0.0 > 1e-12 then (a.1.set! v (some u), a.2 ++ [v]) else a) (acc.1, rest))
+    (Array.mkArray n none, [s])
+  if (bfsCap.1.getD t none).isNone then none else pathTo bfsCap.1 s t (n + 1)
+
+def pairs : List Nat → List (Nat × Nat)
+  | a :: b :: rest => (a, b) :: pairs (b :: rest)
+  | _ => []
+
+def maximumFlowValue (g : Graph) (s t : Nat) : Float :=
+  let n := g.n
+  let cap0 := (Array.range n).map (fun u => (Array.range n).map (fun v =>
+    ((g.adjOf u).filter (fun e => e.1 == v)).foldl (fun a e => a + e.2) 0.0))
+  let r := (List.range (n * n + 10)).foldl (fun (acc : Array (Array Float) × Float × Bool) _ =>
+    if acc.2.2 then acc else
+    match augment acc.1 s t n with
+    | none => (acc.1, acc.2.1, true)
+    | some p =>
+      let ps := pairs p
+      let b := ps.foldl (fun m e => Float.min m ((acc.1.getD e.1 Array.empty).getD e.2 0.0)) inf
+      let cap := ps.foldl (fun (c : Array (Array Float)) e =>
+        let c := c.set! e.1 ((c.getD e.1 Array.empty).set! e.2 ((c.getD e.1 Array.empty).getD e.2 0.0 - b))
+        c.set! e.2 ((c.getD e.2 Array.empty).set! e.1 ((c.getD e.2 Array.empty).getD e.1 0.0 + b))) acc.1
+      (cap, acc.2.1 + b, false)) (cap0, 0.0, false)
+  r.2.1
+
+/-- PageRank by power iteration (networkx: damping 0.85, dangling nodes spread uniformly, tol per node). -/
+def pageRank (g : Graph) (damping : Float) (iters : Nat) : Array Float :=
+  let n := g.n
+  let nf := n.toFloat
+  let outW := (Array.range n).map (fun u => (g.adjOf u).foldl (fun a e => a + e.2) 0.0)
+  (List.range iters).foldl (fun (x : Array Float) _ =>
+    let dangling := (List.range n).foldl (fun a u => if outW.getD u 0.0 == 0.0 then a + x.getD u 0.0 else a) 0.0
+    let base := (1.0 - damping) / nf + damping * dangling / nf
+    (List.range n).foldl (fun (y : Array Float) u =>
+      let xu := x.getD u 0.0
+      let w := outW.getD u 0.0
+      (g.adjOf u).foldl (fun (y : Array Float) e => y.set! e.1 (y.getD e.1 0.0 + damping * xu * e.2 / w)) y) (Array.mkArray n base))
+    (Array.mkArray n (1.0 / nf))
+
+def degreeCentrality (g : Graph) : Array Float :=
+  (Array.range g.n).map (fun u => (g.degree u).toFloat / (g.n - 1).toFloat)
+
+/-- networkx's closeness (Wasserman–Faust scaling for disconnected graphs), by hop distance. -/
+def closenessCentrality (g : Graph) : Array Float :=
+  let rg := g.reverse
+  (Array.range g.n).map (fun u =>
+    let ds := ((bfs rg u).dist.toList.filterMap id)
+    let total := ds.foldl (· + ·) 0
+    let r := ds.length
+    if total == 0 || g.n ≤ 1 then 0.0 else
+    ((r - 1).toFloat / total.toFloat) * ((r - 1).toFloat / (g.n - 1).toFloat))
+
+/-- Brandes' betweenness for one source: the dependency of every node. -/
+def brandesFrom (g : Graph) (s : Nat) : Array Float :=
+  let b := bfs g s
+  let dist := b.dist
+  let sigma := b.order.foldl (fun (sg : Array Float) u =>
+    (g.neighbors u).foldl (fun (sg : Array Float) v =>
+      if dist.getD v none == (dist.getD u none).map (· + 1) then sg.set! v (sg.getD v 0.0 + sg.getD u 0.0) else sg) sg)
+    ((Array.mkArray g.n 0.0).set! s 1.0)
+  b.order.reverse.foldl (fun (delta : Array Float) w =>
+    (g.neighbors w).foldl (fun (delta : Array Float) v =>
+      if dist.getD w none == (dist.getD v none).map (· + 1) then
+        delta.set! v (delta.getD v 0.0 + sigma.getD v 0.0 / sigma.getD w 1.0 * (1.0 + delta.getD w 0.0))
+      else delta) delta) (Array.mkArray g.n 0.0)
+
+/-- Normalized betweenness centrality (unweighted), as networkx computes it. -/
+def betweennessCentrality (g : Graph) : Array Float :=
+  let raw := (List.range g.n).foldl (fun (acc : Array Float) s =>
+    let d := brandesFrom g s
+    (Array.range g.n).map (fun v => acc.getD v 0.0 + (if v == s then 0.0 else d.getD v 0.0))) (Array.mkArray g.n 0.0)
+  let nf := g.n.toFloat
+  let scale := if g.n ≤ 2 then 1.0 else 1.0 / ((nf - 1.0) * (nf - 2.0))
+  raw.map (fun x => x * scale)
+
+/-- Local clustering coefficient of an undirected graph. -/
+def clustering (g : Graph) (u : Nat) : Float :=
+  let nb := ((g.neighbors u).toList.filter (· != u))
+  let k := nb.length
+  if k < 2 then 0.0 else
+  let t := nb.foldl (fun a v => a + (nb.filter (fun w => v < w && g.hasEdge v w)).length) 0
+  2.0 * t.toFloat / (k * (k - 1)).toFloat
+
+end Leeai.Graph

@@ -1,0 +1,104 @@
+/-! Graphs in the style of networkx: nodes `0 … n-1`, weighted adjacency lists in insertion order (so
+traversal orders are reproducible and match networkx for the same insertion order), undirected graphs
+store each non-loop edge both ways. All operations are pure; edges with an endpoint out of range are
+ignored. Generators: complete, path, cycle, star, 2-D grid, G(n, p). -/
+import Leeai.Rand
+
+namespace Leeai.Graph
+
+structure Graph where
+  n : Nat
+  directed : Bool
+  adj : Array (Array (Nat × Float))
+
+instance : Inhabited Graph := ⟨⟨0, false, Array.empty⟩⟩
+
+def empty (n : Nat) (directed : Bool) : Graph := ⟨n, directed, Array.mkArray n Array.empty⟩
+
+def Graph.adjOf (g : Graph) (u : Nat) : Array (Nat × Float) := g.adj.getD u Array.empty
+
+def Graph.addNode (g : Graph) : Graph := { g with n := g.n + 1, adj := g.adj.push Array.empty }
+
+/-- Add `u → v` with weight `w` (and `v → u` when undirected, once for a loop). -/
+def Graph.addEdge (g : Graph) (u v : Nat) (w : Float) : Graph :=
+  if u < g.n && v < g.n then
+    let a1 := g.adj.set! u ((g.adjOf u).push (v, w))
+    if g.directed || u == v then { g with adj := a1 }
+    else { g with adj := a1.set! v ((a1.getD v Array.empty).push (u, w)) }
+  else g
+
+def ofEdges (n : Nat) (directed : Bool) (es : List (Nat × Nat × Float)) : Graph :=
+  es.foldl (fun g e => g.addEdge e.1 e.2.1 e.2.2) (empty n directed)
+
+def ofPairs (n : Nat) (directed : Bool) (es : List (Nat × Nat)) : Graph :=
+  ofEdges n directed (es.map (fun e => (e.1, e.2, 1.0)))
+
+def Graph.numberOfNodes (g : Graph) : Nat := g.n
+
+def Graph.neighbors (g : Graph) (u : Nat) : Array Nat := (g.adjOf u).map (fun e => e.1)
+
+def Graph.loops (g : Graph) (u : Nat) : Nat := ((g.adjOf u).filter (fun e => e.1 == u)).size
+
+/-- Out-degree (directed) or degree (undirected; a loop counts 2, as in networkx). -/
+def Graph.degree (g : Graph) (u : Nat) : Nat :=
+  if g.directed then (g.adjOf u).size else (g.adjOf u).size + g.loops u
+
+def Graph.inDegree (g : Graph) (u : Nat) : Nat :=
+  if !g.directed then g.degree u else
+  g.adj.foldl (fun acc row => acc + (row.filter (fun e => e.1 == u)).size) 0
+
+def Graph.numberOfEdges (g : Graph) : Nat :=
+  let total := g.adj.foldl (fun acc row => acc + row.size) 0
+  if g.directed then total else
+  (total + (List.range g.n).foldl (fun a u => a + g.loops u) 0) / 2
+
+def Graph.hasEdge (g : Graph) (u v : Nat) : Bool := (g.adjOf u).any (fun e => e.1 == v)
+
+def Graph.weight? (g : Graph) (u v : Nat) : Option Float := ((g.adjOf u).find? (fun e => e.1 == v)).map (fun e => e.2)
+
+/-- Every edge once (undirected: with `u ≤ v`), in adjacency order. -/
+def Graph.edges (g : Graph) : Array (Nat × Nat × Float) :=
+  (Array.range g.n).foldl (fun acc u =>
+    (g.adjOf u).foldl (fun acc e => if g.directed || u ≤ e.1 then acc.push (u, e.1, e.2) else acc) acc) Array.empty
+
+def Graph.reverse (g : Graph) : Graph :=
+  if !g.directed then g else ofEdges g.n true (g.edges.toList.map (fun e => (e.2.1, e.1, e.2.2)))
+
+def Graph.density (g : Graph) : Float :=
+  if g.n < 2 then 0.0 else
+  let m := g.numberOfEdges.toFloat
+  let nn := g.n.toFloat
+  if g.directed then m / (nn * (nn - 1.0)) else 2.0 * m / (nn * (nn - 1.0))
+
+def Graph.toUndirected (g : Graph) : Graph :=
+  if !g.directed then g else ofEdges g.n false (g.edges.toList)
+
+/-! ## Generators (networkx's names) -/
+
+def completeGraph (n : Nat) : Graph :=
+  ofPairs n false ((List.range n).foldl (fun acc u => acc ++ ((List.range n).filter (fun v => u < v)).map (fun v => (u, v))) [])
+
+def pathGraph (n : Nat) : Graph := ofPairs n false ((List.range (n - 1)).map (fun u => (u, u + 1)))
+
+def cycleGraph (n : Nat) : Graph := ofPairs n false ((List.range (n - 1)).map (fun u => (u, u + 1)) ++ [(n - 1, 0)])
+
+def starGraph (n : Nat) : Graph := ofPairs (n + 1) false ((List.range n).map (fun v => (0, v + 1)))
+
+/-- The `r × c` grid, node `i * c + j`. -/
+def grid2dGraph (r c : Nat) : Graph :=
+  ofPairs (r * c) false ((List.range (r * c)).foldl (fun acc k =>
+    let i := k / c
+    let j := k % c
+    let right := if j + 1 < c then [(k, k + 1)] else []
+    let down := if i + 1 < r then [(k, k + c)] else []
+    acc ++ right ++ down) [])
+
+/-- Erdős–Rényi `G(n, p)` with leeai's generator. -/
+def gnpRandomGraph (n : Nat) (p : Float) (g : Rng) : Graph × Rng :=
+  let r := (List.range n).foldl (fun (acc : List (Nat × Nat) × Rng) u =>
+    ((List.range n).filter (fun v => u < v)).foldl (fun (acc : List (Nat × Nat) × Rng) v =>
+      let (x, g) := acc.2.uniform
+      (if x < p then acc.1 ++ [(u, v)] else acc.1, g)) acc) ([], g)
+  (ofPairs n false r.1, r.2)
+
+end Leeai.Graph

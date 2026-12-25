@@ -44,7 +44,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `World/`: `CartPole`, `FrozenLake` (pure), `Env` (`make`, `Handle` with `IO.Ref`, `rollout`), `Agents` (Q-learning),
   `Pg` (REINFORCE, PPO on nn), `Gym` (gymnasium through `IO.Process.output`; open-loop only, lee-requests #13).
 - `Opt/` (namespace `Leeai.Opt`): gradient methods (`gradAD` from autograd), hill climbing, annealing, GA, LP, MILP.
-  Next packages: graph (networkx-like, v0.31), sym (sympy-like, v0.32).
+- `Graph/` (namespace `Leeai.Graph`, networkx-like): `Basic`, `Algorithms`, `Proofs` (path certificates). Next: sym
+  (sympy-like, v0.32).
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
