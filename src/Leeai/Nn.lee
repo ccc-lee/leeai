@@ -137,6 +137,16 @@ def LeNet.apply {n : Nat} (m : LeNet) (x : V [n, 1, 28, 28]) : G (V [n, 10]) := 
   let a2 ← V.relu (← m.f2.apply a1)
   m.f3.apply a2
 
+/-- An inverted-dropout mask: each entry `0` with probability `p`, else
+`1 / (1 - p)` (multiply activations by it while training). -/
+def dropoutMask (s : Shape) (p : Float) (g : Rng) : Tensor s × Rng :=
+  let (u, g) := Tensor.rand s 0.0 1.0 g
+  (u.map (fun x => if Float.lt x p then 0.0 else 1.0 / (1.0 - p)), g)
+
+/-- `x ⊙ mask` (see `dropoutMask`). -/
+def dropout {s : Shape} (x : V s) (mask : Tensor s) : G (V s) := do
+  V.mul x (← V.const mask)
+
 /-! ## Losses -/
 
 /-- The mean squared error. -/

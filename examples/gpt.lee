@@ -1,0 +1,164 @@
+-- A character-level GPT (embedding + learned positions, one causal self-attention head, a ReLU feed-forward
+-- block, both residual) on a 147-line Chinese corpus: next-character prediction, trained through MLIR (Adam
+-- 0.01, 20 epochs of one line per step); the weights are saved as safetensors, reloaded bit for bit, and the
+-- reloaded model generates text from a few prompts.
+import Leeai
+open Leeai
+
+/-! ## Characters -/
+
+/-- The characters of `lines` in order of first appearance, then `'\n'` (end of line). -/
+def vocabOf (lines : List String) : Array Char :=
+  let add := fun (vs : Array Char) (c : Char) => if vs.contains c then vs else vs.push c
+  (lines.foldl (fun vs l => l.toList.foldl add vs) Array.empty).push '\n'
+
+def encode (vocab : Array Char) (s : String) : Array Nat :=
+  (s.toList.filterMap (fun c => vocab.toList.indexOf? c)).toArray
+
+def decode (vocab : Array Char) (ids : Array Nat) : String :=
+  String.mk (ids.toList.map (fun i => vocab.getD i '?'))
+
+/-! ## The model -/
+
+structure Gpt (v d ctx : Nat) where
+  emb : P [v, d]
+  pos : P [ctx, d]
+  wq : P [d, d]
+  wk : P [d, d]
+  wv : P [d, d]
+  wo : P [d, d]
+  w1 : P [d, 2 * d]
+  b1 : P [2 * d]
+  w2 : P [2 * d, d]
+  b2 : P [d]
+  wout : P [d, v]
+  bout : P [v]
+
+/-- Matrices uniform in `±0.1`, biases zero. -/
+def Gpt.init (v d ctx : Nat) : Init (Gpt v d ctx) := do
+  let emb ← paramUniform [v, d] 0.1
+  let pos ← paramUniform [ctx, d] 0.1
+  let wq ← paramUniform [d, d] 0.1
+  let wk ← paramUniform [d, d] 0.1
+  let wv ← paramUniform [d, d] 0.1
+  let wo ← paramUniform [d, d] 0.1
+  let w1 ← paramUniform [d, 2 * d] 0.1
+  let b1 ← param (Tensor.zeros [2 * d])
+  let w2 ← paramUniform [2 * d, d] 0.1
+  let b2 ← param (Tensor.zeros [d])
+  let wout ← paramUniform [d, v] 0.1
+  let bout ← param (Tensor.zeros [v])
+  return ⟨emb, pos, wq, wk, wv, wo, w1, b1, w2, b2, wout, bout⟩
+
+/-- The positions `0 … t-1` as rows of a `[t, ctx]` selection matrix. -/
+def selectRows (t ctx : Nat) : Tensor [t, ctx] := Tensor.ofFn [t, ctx] (fun k => if k / ctx == k % ctx then 1.0 else 0.0)
+
+/-- `-10⁹` above the diagonal: position `i` sees only positions `≤ i`. -/
+def causalMask (t : Nat) : Tensor [t, t] := Tensor.ofFn [t, t] (fun k => if k % t ≤ k / t then 0.0 else -1.0e9)
+
+/-- The logits `[t, v]` for one-hot characters `x : [t, v]`. -/
+def Gpt.logits {v d ctx t : Nat} (m : Gpt v d ctx) (x : V [t, v]) : G (V [t, v]) := do
+  let sel ← V.const (selectRows t ctx)
+  let mask ← V.const (causalMask t)
+  let h0 ← V.add (← V.matmul x m.emb.v) (← V.matmul sel m.pos.v)
+  -- one causal self-attention head
+  let q ← V.matmul h0 m.wq.v
+  let k ← V.matmul h0 m.wk.v
+  let vv ← V.matmul h0 m.wv.v
+  let s ← V.scale (1.0 / Float.sqrt d.toFloat) (← V.matmul q (← V.transpose k))
+  let att ← V.softmax (← V.add s mask)
+  let h1 ← V.add h0 (← V.matmul (← V.matmul att vv) m.wo.v)
+  -- feed-forward
+  let f ← V.relu (← V.addRow (← V.matmul h1 m.w1.v) m.b1.v)
+  let h2 ← V.add h1 (← V.addRow (← V.matmul f m.w2.v) m.b2.v)
+  V.addRow (← V.matmul h2 m.wout.v) m.bout.v
+
+/-- The loss of one line: `x` and `y` are its characters and their successors, one-hot and flattened
+(padding rows are zero). -/
+def Gpt.loss {v d ctx : Nat} (m : Gpt v d ctx) (x : V [1, ctx * v]) (y : V [1, ctx * v]) : G (V []) := do
+  let pf : Shape.numel [1, ctx * v] = Shape.numel [ctx, v] := by
+    show 1 * (ctx * v * 1) = ctx * (v * 1)
+    ring
+  let xs ← V.reshape x [ctx, v] pf
+  let ys ← V.reshape y [ctx, v] pf
+  crossEntropyMasked (← m.logits xs) ys
+
+/-! ## Generation -/
+
+/-- `ids` (at most `ctx`) one-hot. -/
+def oneHot (v t : Nat) (ids : Array Nat) : Tensor [t, v] :=
+  Tensor.ofFn [t, v] (fun k => if ids.getD (k / v) v == k % v then 1.0 else 0.0)
+
+/-- The index drawn from `probs` by a uniform `u`. -/
+def sample (probs : Array Float) (u : Float) : Nat :=
+  let r := (Array.range probs.size).foldl (fun (acc : Float × Option Nat) i =>
+    match acc.2 with
+    | some _ => acc
+    | none =>
+      let c := acc.1 + probs.getD i 0.0
+      if Float.lt u c then (c, some i) else (c, none)) (0.0, none)
+  r.2.getD (probs.size - 1)
+
+/-- Up to `n` more characters after `prompt` (stopping at the end-of-line character `eos`). -/
+def generate {v d ctx : Nat} (m : Gpt v d ctx) (st : Store) (prompt : Array Nat) (n eos : Nat) (g : Rng) :
+    Array Nat := Id.run do
+  let mut ids := prompt
+  let mut g := g
+  for _ in List.range n do
+    let c := ids.extract (ids.size - Nat.min ctx ids.size) ids.size
+    let t := c.size
+    let lg := forwardWith st (do m.logits (← V.const (oneHot v t c)))
+    let row := (List.range v).map (fun j => lg.data.getD ((t - 1) * v + j) 0.0)
+    let mx := row.foldl Float.max (-1.0e300)
+    let es := row.map (fun x => Float.exp (x - mx))
+    let z := es.foldl (· + ·) 0.0
+    let (u, g') := g.uniform
+    g := g'
+    let tok := sample (es.toArray.map (· / z)) u
+    if tok == eos then break
+    ids := ids.push tok
+  return ids
+
+def prompts : List String := ["小貓", "我", "天上", "今天", "小鳥"]
+
+def main : IO Unit := do
+  let r ← IO.FS.readFile "examples/data/gpt-zh.txt"
+  let text ← match r with
+    | .ok t => pure t
+    | .error _ => do
+      die "cannot read examples/data/gpt-zh.txt"
+      pure ""
+  let lines := (text.splitOn "\n").filter (fun l => decide (l.length ≥ 2))
+  let vocab := vocabOf lines
+  let v := vocab.size
+  let eos := v - 1
+  -- each line + '\n': inputs are its first n-1 characters, targets the last n-1
+  let seqs := lines.map (fun l => encode vocab (l ++ "\n"))
+  let ctx := seqs.foldl (fun m s => Nat.max m (s.size - 1)) 1
+  let pad := fun (a : Array Nat) => a ++ Array.mkArray (ctx - a.size) v
+  let xs := seqs.foldl (fun acc s => acc ++ pad (s.extract 0 (s.size - 1))) Array.empty
+  let ys := seqs.foldl (fun acc s => acc ++ pad (s.extract 1 s.size)) Array.empty
+  let data : IntData := ⟨lines.length, ctx, xs, 1.0, ys, v, v, ctx⟩
+  IO.eprintln s!"{lines.length} lines, {v} characters, context {ctx}"
+  let (m, st) := (Gpt.init v 16 ctx).run 7
+  let epochs := 20
+  let (st, ls) ← Mlir.train st 1 data m.loss epochs (Schedule.constant 0.01) Method.adamDefault (Rng.seed 3)
+    "build/gpt"
+  let n := lines.length
+  let avg := fun (e : Nat) => (ls.extract (e * n) (e * n + n)).foldl (· + ·) 0.0 / n.toFloat
+  IO.eprintln s!"epoch losses {(List.range epochs).map (fun e => fmt (avg e) 3)}"
+  st.save "build/gpt.safetensors" "F64"
+  let st2 ← st.load "build/gpt.safetensors"
+  let same := st2.vals.size == st.vals.size &&
+    (st.vals.zip st2.vals).all (fun (p : Array Float × Array Float) =>
+      p.1.size == p.2.size && (p.1.zip p.2).all (fun (q : Float × Float) => q.1.toBits == q.2.toBits))
+  let gen := fun (s : Store) => prompts.map (fun p =>
+    p ++ " → " ++ decode vocab (generate m s (encode vocab p) 20 eos (Rng.seed 42)))
+  let outs := gen st2
+  for o in outs do IO.eprintln o
+  IO.println s!"loss falls below a third: {decide (avg (epochs - 1) < avg 0 / 3.0)}"
+  IO.println s!"reloaded weights identical: {same}"
+  IO.println s!"reloaded model generates the same: {outs == gen st}"
+-- expect: loss falls below a third: true
+-- expect: reloaded weights identical: true
+-- expect: reloaded model generates the same: true

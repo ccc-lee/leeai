@@ -26,8 +26,21 @@ def crossEntropyOneHot {n c : Nat} (logits : V [n, c]) (y : V [n, c]) : G (V [])
   let s ← V.sum p
   V.scale (-1.0 / n.toFloat) s
 
+/-- The mean cross-entropy over the rows of `y` that are one-hot (rows of
+zeros are padding and do not count). -/
+def crossEntropyMasked {n c : Nat} (logits : V [n, c]) (y : V [n, c]) : G (V []) := do
+  let l ← V.logSoftmax logits
+  let p ← V.sum (← V.mul l y)
+  let cnt ← V.sum y
+  V.neg (← V.div p cnt)
+
 /-- A classification dataset of `n` examples of `d` integer features
-(divided by `scale` when used) and labels below `classes`. -/
+(divided by `scale` when used) and labels below `classes`.
+
+With `xVocab > 0` the features are tokens below `xVocab`, given to the
+model one-hot (`x : [b, d * xVocab]`). Each example has `yLen` labels,
+given one-hot (`y : [b, yLen * classes]`); a label `≥ classes` (padding)
+gives a row of zeros. -/
 structure IntData where
   n : Nat
   d : Nat
@@ -35,10 +48,15 @@ structure IntData where
   scale : Float
   ys : Array Nat
   classes : Nat
+  xVocab : Nat
+  yLen : Nat
+
+/-- The width of a batch's `x`. -/
+def IntData.xWidth (t : IntData) : Nat := if t.xVocab == 0 then t.d else t.d * t.xVocab
 
 /-- A dataset whose features are multiples of `1 / scale` (MNIST: 255). -/
 def IntData.ofDataset {n d : Nat} (ds : Dataset n d) (scale : Float) (classes : Nat) : IntData :=
-  ⟨n, d, ds.x.data.map (fun x => (Float.round (x * scale)).toNat), scale, ds.y.data, classes⟩
+  ⟨n, d, ds.x.data.map (fun x => (Float.round (x * scale)).toNat), scale, ds.y.data, classes, 0, 1⟩
 
 namespace Mlir
 
@@ -117,7 +135,7 @@ def emitTrain (tp : Tape) (nP xN yN loss : Nat) (grads : List Nat) (data : IntDa
   let carried := ps.map (fun i => s!"%P{i}") ++ ps.map (fun i => s!"%M{i}") ++ ps.map (fun i => s!"%V{i}") ++ ["%L"]
   let carriedTy := pty ++ pty ++ pty ++ [s!"tensor<{steps}xf64>"]
   let init := ps.map (fun i => s!"%n{i}") ++ ps.map (fun i => s!"%z{i}") ++ ps.map (fun i => s!"%z{i}") ++ ["%L0"]
-  let yDense := intDense s!"tensor<{data.n}xindex>" data.ys
+  let yDense := intDense s!"tensor<{data.ys.size}xindex>" data.ys
   let oDense := intDense s!"tensor<{order.size}xindex>" order
   let gty := ", ".intercalate ((ty []) :: ps.map (fun i => ty (shape i)))
   let header :=
@@ -145,13 +163,23 @@ def emitTrain (tp : Tape) (nP xN yN loss : Nat) (grads : List Nat) (data : IntDa
      "      %xk = arith.addi %base, %xr : index",
      s!"      %xi = tensor.extract %O[%xk] : tensor<{order.size}xindex>",
      s!"      %xD = arith.constant {data.d} : index",
-     "      %xid = arith.muli %xi, %xD : index",
-     "      %xj = arith.addi %xid, %xc : index",
-     s!"      %xv = tensor.extract %X[%xj] : {xT}",
-     "      %xf = arith.sitofp %xv : i32 to f64",
-     s!"      %xs = arith.constant {lit data.scale} : f64",
-     "      %xy = arith.divf %xf, %xs : f64",
-     "      linalg.yield %xy : f64",
+     "      %xid = arith.muli %xi, %xD : index"] ++
+    (if data.xVocab == 0 then
+      ["      %xj = arith.addi %xid, %xc : index",
+       s!"      %xv = tensor.extract %X[%xj] : {xT}",
+       "      %xf = arith.sitofp %xv : i32 to f64",
+       s!"      %xs = arith.constant {lit data.scale} : f64",
+       "      %xy = arith.divf %xf, %xs : f64"]
+    else
+      [s!"      %xV = arith.constant {data.xVocab} : index",
+       "      %xp = arith.divui %xc, %xV : index", "      %xw = arith.remui %xc, %xV : index",
+       "      %xj = arith.addi %xid, %xp : index",
+       s!"      %xv = tensor.extract %X[%xj] : {xT}",
+       "      %xt = arith.index_cast %xv : i32 to index",
+       "      %xq = arith.cmpi eq, %xt, %xw : index",
+       "      %x1 = arith.constant 1.0 : f64", "      %x0 = arith.constant 0.0 : f64",
+       "      %xy = arith.select %xq, %x1, %x0 : f64"]) ++
+    ["      linalg.yield %xy : f64",
      s!"    } -> {ty sx}",
      s!"    %ye = tensor.empty() : {ty sy}",
      s!"    %yb = linalg.generic {lb}indexing_maps = [{idMap 2}], iterator_types = {par2}} outs(%ye : {ty sy}) {lb}",
@@ -159,8 +187,11 @@ def emitTrain (tp : Tape) (nP xN yN loss : Nat) (grads : List Nat) (data : IntDa
      "      %yr = linalg.index 0 : index", "      %yc = linalg.index 1 : index",
      "      %yk = arith.addi %base, %yr : index",
      s!"      %yi = tensor.extract %O[%yk] : tensor<{order.size}xindex>",
-     s!"      %yl = tensor.extract %Y[%yi] : tensor<{data.n}xindex>",
-     "      %yq = arith.cmpi eq, %yl, %yc : index",
+     s!"      %yC = arith.constant {data.classes} : index", s!"      %yL = arith.constant {data.yLen} : index",
+     "      %yp = arith.divui %yc, %yC : index", "      %yw = arith.remui %yc, %yC : index",
+     "      %yiL = arith.muli %yi, %yL : index", "      %yj = arith.addi %yiL, %yp : index",
+     s!"      %yl = tensor.extract %Y[%yj] : tensor<{data.ys.size}xindex>",
+     "      %yq = arith.cmpi eq, %yl, %yw : index",
      "      %y1 = arith.constant 1.0 : f64", "      %y0 = arith.constant 0.0 : f64",
      "      %yv = arith.select %yq, %y1, %y0 : f64",
      "      linalg.yield %yv : f64",

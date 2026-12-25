@@ -11,9 +11,12 @@ def reference {b d c : Nat} (data : IntData) (st : Store) (f : V [b, d] → V [b
   for t in List.range steps do
     let idx := order.extract (t * b) (t * b + b)
     let x : Tensor [b, d] := Tensor.ofFn [b, d] (fun k =>
-      (data.xs.getD (idx.getD (k / d) 0 * d + k % d) 0).toFloat / data.scale)
+      let i := idx.getD (k / d) 0
+      if data.xVocab == 0 then (data.xs.getD (i * data.d + k % d) 0).toFloat / data.scale
+      else if data.xs.getD (i * data.d + k % d / data.xVocab) 0 == k % d % data.xVocab then 1.0 else 0.0)
     let y : Tensor [b, c] := Tensor.ofFn [b, c] (fun k =>
-      if data.ys.getD (idx.getD (k / c) 0) 0 == k % c then 1.0 else 0.0)
+      let i := idx.getD (k / c) 0
+      if data.ys.getD (i * data.yLen + k % c / data.classes) 0 == k % c % data.classes then 1.0 else 0.0)
     let (l, gs) := lossAndGrad st (do f (← V.const x) (← V.const y))
     ls := ls.push l
     let (o', st') := o.step st gs
@@ -39,7 +42,7 @@ def compareRuns {b d c : Nat} (name : String) (data : IntData) (st : Store) (f :
 -- an MLP on 12 examples of 3 features
 def data : IntData :=
   ⟨12, 3, #[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1, 1, 0, 2, 3, 3, 5, 0, 1, 4, 4, 4, 9, 1, 2, 0, 0, 7, 3, 8, 8, 6, 2, 5],
-   10.0, #[0, 1, 2, 0, 1, 2, 2, 1, 0, 0, 1, 2], 3⟩
+   10.0, #[0, 1, 2, 0, 1, 2, 2, 1, 0, 0, 1, 2], 3, 0, 1⟩
 
 structure Net where
   l1 : Linear 3 5
@@ -56,7 +59,7 @@ def loss (m : Net) (x : V [4, 3]) (y : V [4, 3]) : G (V []) := do
 
 -- a small CNN on 8 images of 6 × 6
 def images : IntData :=
-  ⟨8, 36, (Array.range (8 * 36)).map (fun k => (k * 7 + k / 36 * 3) % 11), 10.0, #[0, 1, 1, 0, 1, 0, 0, 1], 2⟩
+  ⟨8, 36, (Array.range (8 * 36)).map (fun k => (k * 7 + k / 36 * 3) % 11), 10.0, #[0, 1, 1, 0, 1, 0, 0, 1], 2, 0, 1⟩
 
 structure Cnn where
   c : Conv2d 1 2 3
@@ -73,6 +76,15 @@ def cnnLoss (m : Cnn) (x : V [4, 36]) (y : V [4, 2]) : G (V []) := do
   let p ← V.maxPool2d 2 h
   crossEntropyOneHot (← m.l.apply (← V.flattenBatch p)) y
 
+-- token sequences: 6 examples of 3 tokens below 4, 3 labels each (4 = padding)
+def tokens : IntData :=
+  ⟨6, 3, #[0, 1, 2, 3, 3, 1, 2, 0, 0, 1, 1, 3, 2, 2, 1, 0, 3, 2], 1.0,
+   #[1, 2, 4, 3, 1, 4, 0, 0, 1, 1, 3, 4, 2, 1, 0, 3, 2, 4], 4, 4, 3⟩
+
+def tokLoss (l : Linear 12 12) (x : V [2, 12]) (y : V [2, 12]) : G (V []) := do
+  let z ← l.apply x
+  crossEntropyMasked (← V.reshape z [6, 4] (by decide)) (← V.reshape y [6, 4] (by decide))
+
 def main : IO Unit := do
   let (m, st) := Net.init.run 3
   compareRuns "adam" data st (loss m) 3 Method.adamDefault
@@ -80,7 +92,10 @@ def main : IO Unit := do
   compareRuns "sgd" data st (loss m) 3 (.sgd 0.9 0.01)
   let (cm, cst) := Cnn.init.run 4
   compareRuns "cnn" images cst (cnnLoss cm) 3 Method.adamDefault
+  let (tl, tst) := (Linear.init 12 12).run 6
+  compareRuns "tokens" tokens tst (tokLoss tl) 3 Method.adamDefault
 -- expect: adam: 9 steps, losses agree true, parameters agree true
 -- expect: adamw: 9 steps, losses agree true, parameters agree true
 -- expect: sgd: 9 steps, losses agree true, parameters agree true
 -- expect: cnn: 6 steps, losses agree true, parameters agree true
+-- expect: tokens: 9 steps, losses agree true, parameters agree true

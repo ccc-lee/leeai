@@ -1,0 +1,105 @@
+-- A tour of the basics: linear regression, XOR, a gradient by hand, mini-batches, schedules and weight
+-- decay, dropout.
+import Leeai
+open Leeai
+
+def fmtList (xs : List Float) (d : Nat) : String := "[" ++ ", ".intercalate (xs.map (fmt · d)) ++ "]"
+
+/-- `steps` full-batch steps of `f` with optimizer `o`; the last loss and the store. -/
+def fit (st : Store) (o : Optim) (f : G (V [])) (steps : Nat) : Float × Store := Id.run do
+  let mut st := st
+  let mut o := o
+  let mut l := 0.0
+  for _ in List.range steps do
+    let (l', gs) := lossAndGrad st f
+    let (o', st') := o.step st gs
+    l := l'
+    o := o'
+    st := st'
+  return (l, st)
+
+structure XorNet where
+  l1 : Linear 2 8
+  l2 : Linear 8 1
+
+def XorNet.init : Init XorNet := do
+  let l1 ← Linear.init 2 8
+  let l2 ← Linear.init 8 1
+  return ⟨l1, l2⟩
+
+def XorNet.apply {n : Nat} (m : XorNet) (x : V [n, 2]) : G (V [n, 1]) := do
+  V.sigmoid (← m.l2.apply (← V.tanh (← m.l1.apply x)))
+
+def xorX : Tensor [4, 2] := Tensor.ofList [4, 2] [0, 0, 0, 1, 1, 0, 1, 1]
+def xorY : Tensor [4, 1] := Tensor.ofList [4, 1] [0, 1, 1, 0]
+
+def main : IO Unit := do
+  -- 1. linear regression y = 2x + 1 (SGD, 500 steps)
+  let xs : Tensor [4, 1] := Tensor.ofList [4, 1] [0, 1, 2, 3]
+  let ys : Tensor [4, 1] := Tensor.ofList [4, 1] [1, 3, 5, 7]
+  let (lin, st) := (Linear.init 1 1).run 42
+  let (l, st) := fit st (Optim.new (.sgd 0.0 0.0) (Schedule.constant 0.05))
+    (do mseLoss (← lin.apply (← V.const xs)) (← V.const ys)) 500
+  let pred := forwardWith st (do lin.apply (← V.const xs))
+  IO.println s!"1. regression: loss < 1e-4 {decide (l < 1e-4)}, predictions {fmtList pred.toList 2}"
+  -- 2. XOR: 2-8-1, tanh then sigmoid, SGD 0.5, 3000 steps
+  let (m, st) := XorNet.init.run 1
+  let (l, st) := fit st (Optim.new (.sgd 0.0 0.0) (Schedule.constant 0.5))
+    (do mseLoss (← m.apply (← V.const xorX)) (← V.const xorY)) 3000
+  let pred := forwardWith st (do m.apply (← V.const xorX))
+  IO.println s!"2. XOR: loss < 0.01 {decide (l < 0.01)}, predictions {fmtList pred.toList 1}"
+  -- 3. a gradient by hand: L = Σ (x·w)², dL/dw = 2 (x·w) x = [22, 44]
+  let x : Tensor [1, 2] := Tensor.ofList [1, 2] [1, 2]
+  let (wp, st) := (paramUniform [2, 1] 0.0).run 0
+  let st := { st with vals := #[#[3.0, 4.0]] }
+  let (l, gs) := lossAndGrad st (do
+    let y ← V.matmul (← V.const x) wp.v
+    V.sum (← V.mul y y))
+  IO.println s!"3. autodiff: loss {fmt l 1}, dL/dw {fmtList (gs.getD 0 Array.empty).toList 1}"
+  -- 4. mini-batches: XOR in batches of 2, shuffled every epoch, 1500 epochs
+  let (m, st0) := XorNet.init.run 1
+  let mut st := st0
+  let mut o := Optim.new (.sgd 0.0 0.0) (Schedule.constant 0.5)
+  let mut g := Rng.seed 42
+  let mut losses : Array Float := Array.empty
+  for _ in List.range 1500 do
+    let (perm, g') := Rng.perm 4 g
+    g := g'
+    let mut tot := 0.0
+    for idx in batchIndices perm 2 do
+      let ix : Ix 2 := ⟨idx⟩
+      let (l, gs) := lossAndGrad st (do
+        mseLoss (← m.apply (← V.const (xorX.gatherRows ix))) (← V.const (xorY.gatherRows ix)))
+      let (o', st') := o.step st gs
+      o := o'
+      st := st'
+      tot := tot + l
+    losses := losses.push (tot / 2.0)
+  let pred := forwardWith st (do m.apply (← V.const xorX))
+  IO.eprintln s!"   first epochs {fmtList (losses.toList.take 3) 3}, last {fmtList (losses.toList.drop 1497) 4}"
+  IO.println s!"4. mini-batches: loss falls {decide (losses.getD 1499 1.0 < losses.getD 0 0.0 / 10.0)}, predictions {fmtList pred.toList 1}"
+  -- 5. a step schedule, and weight decay with a zero gradient: 1 − 0.1 · 0.5 · 1 = 0.95
+  let sch := Schedule.step 0.1 0.5 100
+  IO.println s!"5. StepLR: {fmtList [sch 1, sch 100, sch 250] 3}"
+  let one : Array Float := #[1.0]
+  let zero : Array Float := #[0.0]
+  let (p1, _, _) := (Optim.new (.sgd 0.0 0.5) (Schedule.constant 0.1)).update1 0.1 one zero Array.empty Array.empty
+  let (p2, m2, v2) := (Optim.new (Method.adamW 0.5) (Schedule.constant 0.1)).update1 0.1 one zero Array.empty Array.empty
+  IO.println s!"   SGD + weight decay {fmtList p1.toList 2}; AdamW {fmtList p2.toList 2}, moments {fmtList (m2.toList ++ v2.toList) 1}"
+  -- 6. dropout: L = Σ (mask ⊙ x) ⊙ x, dL/dx = 2 mask ⊙ x
+  let mask : Tensor [2, 2] := Tensor.ofList [2, 2] [2, 0, 2, 2]
+  let (xp, st) := (param (Tensor.ofList [2, 2] [1, 2, 3, 4])).run 0
+  let (l, gs) := lossAndGrad st (do
+    let xv := xp.v
+    V.sum (← V.mul (← dropout xv mask) xv))
+  IO.println s!"6. dropout: loss {fmt l 1}, dL/dx {fmtList (gs.getD 0 Array.empty).toList 1}"
+  let (dm, _) := dropoutMask [8] 0.5 (Rng.seed 3)
+  IO.println s!"   mask entries are 0 or 2: {dm.toList.all (fun x => x == 0.0 || x == 2.0)}"
+-- expect: 1. regression: loss < 1e-4 true, predictions [1.00, 3.00, 5.00, 7.00]
+-- expect: 2. XOR: loss < 0.01 true, predictions [0.0, 1.0, 1.0, 0.0]
+-- expect: 3. autodiff: loss 121.0, dL/dw [22.0, 44.0]
+-- expect: 4. mini-batches: loss falls true, predictions [0.0, 1.0, 1.0, 0.0]
+-- expect: 5. StepLR: [0.100, 0.050, 0.025]
+-- expect:    SGD + weight decay [0.95]; AdamW [0.95], moments [0.0, 0.0]
+-- expect: 6. dropout: loss 52.0, dL/dx [4.0, 0.0, 12.0, 16.0]
+-- expect:    mask entries are 0 or 2: true

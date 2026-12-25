@@ -24,7 +24,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `tests/mlir.lee`. Every SSA name inside a node starts with `%n{i}`: give each helper its own suffix.
   `gradNodes loss wrt` (Autograd) appends the backward pass as IR (with the `…Back` ops; `tests/gradir.lee`).
   `MlirTrain.lee`: `Mlir.train` compiles a whole training run (batches from an `IntData`, forward, backward, the
-  optimizer, an `scf.for` over the steps) to one program; `Mlir.forward` evaluates a model through MLIR. Trace for
+  optimizer, an `scf.for` over the steps) to one program; `Mlir.forward` evaluates a model through MLIR. `IntData` can hold token sequences (`xVocab`, `yLen`,
+  padding labels ≥ `classes`) for `crossEntropyMasked`. Trace for
   compiling on `Store.recordTape` (nodes only, no values computed).
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
@@ -60,4 +61,5 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Interpolated strings: no string literals inside `{…}` (use a helper), `\{` fails after some interpolations
   (use `{lb}`); no local functions `let f (x : T) := …` (write `let f := fun (x : T) => …`).
 - Long strings: never build them with `++`/`intercalate` (each append copies: quadratic); use `Mlir.joinA`.
+- Shape equalities with variables (`numel [1, t * v] = numel [t, v]`): `show 1 * (t * v * 1) = t * (v * 1); ring`.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.
