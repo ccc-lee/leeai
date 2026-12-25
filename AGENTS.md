@@ -15,7 +15,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Nn.lee`: `Store` of parameters, handles `P s` (a training tape starts with every parameter as a leaf, so
   parameter k is node k: `p.v`), `Init` monad for building models, `Linear`, `Conv2d`, `LeNet`, `mseLoss`, `crossEntropy`,
   `lossAndGrad`, `forwardWith`; `Optim.lee`: SGD/Adam/AdamW, `Schedule`, `clipGradNorm`.
-- `Data.lee`: `readBytesAt`/`writeBytes` (through `xxd`: Lee 1.3.0 has no binary I/O), IDX/MNIST `Dataset`,
+- `Data.lee`: `readBytes`/`writeBytes` (`IO.FS.readBinFile`/`writeBinFile`), `readBytesAt` (a range, cut with `tail`/`head`:
+  lee-requests #11), IDX/MNIST `Dataset`,
   batches; `Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`;
   `Pt.lee`: PyTorch `.pt` state dicts (zip through `Std.Zip` — never write zip code in leeai, ask Lee — and a small
   pickle writer/reader), `Store.savePt`/`loadPt` (`…Named` with state-dict names); `tests/data/torch.pt` is from torch. MNIST:
@@ -34,8 +35,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
   natively by `test.sh` and must print their `-- expect:` lines (the spiral example takes ~30 s native, far
   longer on the debug VM). Print floats rounded (`Leeai.fmt`) so outputs are stable.
-- Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH: the released Lee 1.3.0, installed with
-  `cargo install --git https://github.com/ccc2027/lee --tag v1.3.0 lee`; `LEE=…/lee/target/debug/lee` tries the
+- Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH: the released Lee 1.4.3, installed with
+  `cargo install --git https://github.com/ccc2027/lee --tag v1.4.3 lee`; `LEE=…/lee/target/debug/lee` tries the
   newest unreleased Lee, whose debug VM is much slower). Keep test sizes tiny; use `lee build` for anything heavy.
 - Never edit the lee repo: write needs into `doc/lee-requests.md` and work around them.
 - Machine: 8 GB iMac, no NVIDIA GPU. Datasets and weights may be downloaded without asking (user, 2026-12-25);

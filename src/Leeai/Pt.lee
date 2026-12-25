@@ -1,6 +1,8 @@
 /-! PyTorch `.pt` files (`torch.save` / `torch.load` of a state dict).
 
-A `.pt` file is a zip archive (`Std.Zip`, stored entries) holding
+A `.pt` file is a zip archive (`Std.Zip`, stored entries whose data is
+aligned to 64 bytes, as `torch.save` writes it, so `torch.load(mmap=True)`
+works) holding
 `archive/data.pkl` (a pickle, protocol 2, of a dict from names to tensors),
 `archive/data/<key>` (each tensor's storage, little-endian),
 `archive/byteorder` and `archive/version`. A tensor is pickled as a call
@@ -245,7 +247,7 @@ def Pt.encode (dtype : String) (ts : List (String × Shape × Array Float)) : Ar
   let storages := ts.enum.map (fun (p : Nat × String × Shape × Array Float) =>
     (s!"archive/data/{p.1}", (p.2.2.2.toList.foldr (fun x a =>
       (if dtype == "F64" then leBytes x.toBits 8 else leBytes (floatToF32 x) 4) ++ a) []).toArray))
-  Zip.writeLevel 0 ([("archive/data.pkl", pkl.toArray), ("archive/byteorder", (utf8 "little").toArray)] ++
+  Zip.writeAligned 64 ([("archive/data.pkl", pkl.toArray), ("archive/byteorder", (utf8 "little").toArray)] ++
     storages ++ [("archive/version", (utf8 "3\n").toArray)])
 
 def Pt.writeFile (path : String) (dtype : String) (ts : List (String × Shape × Array Float)) : IO Unit :=

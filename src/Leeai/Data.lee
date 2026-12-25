@@ -67,25 +67,34 @@ def runCmd (cmd : String) (args : List String) : IO String := do
     die s!"{cmd}: {toString e}"
     return ""
 
-/-- `len` bytes of a file from byte `off` (`len = 0`: to the end). Lee 1.3.0
-has no binary file input, so this goes through `xxd` (lee-requests #7). -/
+/-- A whole file's bytes. -/
+def readBytes (path : String) : IO (Array UInt8) := do
+  match ← IO.FS.readBinFile path with
+  | .ok b => return b
+  | .error e =>
+    die s!"{path}: {toString e}"
+    return Array.empty
+
+/-- `len` bytes of a file from byte `off` (`len = 0`: to the end). Lee has
+no ranged binary read (lee-requests #11), so a range is cut into a file
+next to `path` with `tail`/`head` first; reading a whole large file would
+hold every byte boxed in memory. -/
 def readBytesAt (path : String) (off len : Nat) : IO (Array UInt8) := do
-  let lenArgs := if len == 0 then [] else ["-l", toString len]
-  let s ← runCmd "xxd" (["-p", "-c", "0", "-s", toString off] ++ lenArgs ++ [path])
-  return ofHex s
+  if off == 0 && len == 0 then
+    return (← readBytes path)
+  let tmp := path ++ ".part"
+  let limit := if len == 0 then "" else " | head -c \"$3\""
+  let cut := "tail -c +\"$2\" \"$1\"" ++ limit ++ " > \"$4\""
+  let _ ← runCmd "sh" ["-c", cut, "sh", path, toString (off + 1), toString len, tmp]
+  let b ← readBytes tmp
+  let _ ← IO.FS.removeFile tmp
+  return b
 
-/-- The whole file. -/
-def readBytes (path : String) : IO (Array UInt8) := readBytesAt path 0 0
-
-/-- Replace a file's contents with bytes (through `xxd -r -p`). -/
+/-- Replace a file's contents with bytes. -/
 def writeBytes (path : String) (b : Array UInt8) : IO Unit := do
-  let hex := path ++ ".hex"
-  match ← IO.FS.writeFile hex (toHex b) with
+  match ← IO.FS.writeBinFile path b with
   | .ok _ => pure ()
-  | .error e => die (toString e)
-  let _ ← runCmd "xxd" ["-r", "-p", hex, path]
-  let _ ← IO.FS.removeFile hex
-  pure ()
+  | .error e => die s!"{path}: {toString e}"
 
 /-- `n` examples of `d` features with labels. -/
 structure Dataset (n d : Nat) where
