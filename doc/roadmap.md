@@ -5,8 +5,8 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 就像作業系統交給 leeos、硬體交給 leeda。Lee 需要改的地方（語言、編譯器、執行時期、效能）寫在
 [lee-requests.md](lee-requests.md)，leeai 先以 workaround 處理。
 
-機器限制：8 GB iMac、沒有 NVIDIA GPU。資料集、模型與平行工作都要小；下載資料集或權重、安裝 MLIR／LLVM／GPU
-工具鏈之前先問使用者。
+機器限制：8 GB iMac、沒有 NVIDIA GPU。資料集、模型與平行工作都要小；資料集與權重可以直接下載到 `data/`
+（使用者 2026-12-25 同意），安裝 MLIR／LLVM／GPU 工具鏈之前先問使用者。
 
 狀態：✅ 完成　🔶 部分完成　⬜ 未開始　⏸ 暫停（等 Lee 或使用者）
 
@@ -33,17 +33,18 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 | v0.4 | 前向模式（對偶張量）；以型別類別抽象張量運算，同一個 Lee 函數可求值、前向、反向微分；前向與反向結果相同（`Op.jvp`、`Leeai.Ops`、`tests/forward.lee`） | ✅ |
 | v0.5 | 神經網路基礎 `Leeai.Nn`：Linear、激活（ReLU、GELU、SiLU、tanh、sigmoid）、損失（MSE、softmax cross-entropy）、最佳化器（SGD momentum、Adam／AdamW、學習率排程、梯度裁剪）；MLP 學會 XOR 與三類螺旋（`Leeai.Nn`、`Leeai.Optim`、`tests/optim.lee`、`examples/xor.lee`、`spiral.lee`）；GELU／SiLU 等激活在 v0.3 已是 IR 的逐項運算 | ✅ |
 | v0.6 | 證明 I：IR 的 VJP 規則在 `Int` 上等於 `Std.AD.deriv`（`grad_spec` 的對應）；矩陣乘法的 VJP 對應 `Std.TensorAD.back` | ⬜ |
-| v0.7 | C／CPU 後端：熱點（matmul、conv、逐項）改由 C 核心執行，結果與 Lee 直譯器相同（浮點容許誤差）；基準測試 | ⬜ |
-| v0.8 | 資料：IDX（MNIST）讀取、資料集與 batch、隨機打亂；safetensors 讀寫 | ⬜ |
-| v0.9 | CNN：Conv2d（stride、padding）、MaxPool／AvgPool、Flatten；LeNet 在 MNIST（小子集）上收斂 | ⬜ |
-| v0.10 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout、殘差區塊；小型 ResNet | ⬜ |
-| v0.11 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
-| v0.12 | 字元級 GPT：訓練與取樣（temperature、top-k） | ⬜ |
-| v0.13 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |
-| v0.14 | GPT-2 small 推論：載入 safetensors 權重，輸出與參考實作相同的 token（下載權重前先問） | ⬜ |
-| v0.15 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上） | ⬜ |
-| v0.16 | MLIR 後端：IR 降到 `linalg`／`tensor`／`arith`，經 LLVM 跑在 CPU；與 C 後端比對（安裝前先問） | ⬜ |
-| v0.17 | GPU：`gpu` dialect（這台機器上是 Metal 或 Vulkan）；裝置記憶體與傳輸 | ⬜ |
+| v0.7 | C／CPU 後端：熱點（matmul、conv、逐項）改由 C 核心執行，結果與 Lee 直譯器相同（浮點容許誤差）；基準測試（等 lee-requests #1–#3；MLIR 先行） | ⏸ |
+| v0.8 | 資料：IDX（MNIST）讀取、資料集與 batch、隨機打亂；safetensors 讀寫（F32／F64／F16／BF16，F32 就近捨入）；`scripts/get-mnist.sh`；`examples/mnist_mlp.lee`（784-64-10，2000 張訓練，測試準確率 85%） | ✅ |
+| v0.9 | MLIR 後端 I（提前，使用者要求；本機已有 Homebrew LLVM 22 的 `mlir-opt`／`mlir-runner`）：IR 的前向圖降到 `linalg`／`tensor`／`arith`／`math`，經 LLVM 跑在 CPU；結果與 Lee 直譯器比對（浮點容許誤差） | ⬜ |
+| v0.10 | MLIR 後端 II：反向傳播也成為 IR（符號式 VJP 產生節點），整個訓練步驟（前向、反向、最佳化器）編譯成一個 MLIR 函數；MNIST MLP 的訓練改走 MLIR，與直譯器結果相同；基準測試 | ⬜ |
+| v0.11 | CNN：Conv2d（stride、padding）、MaxPool／AvgPool、Flatten；LeNet 在 MNIST 上收斂（走 MLIR） | ⬜ |
+| v0.12 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |
+| v0.13 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
+| v0.14 | 字元級 GPT：訓練與取樣（temperature、top-k） | ⬜ |
+| v0.15 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |
+| v0.16 | GPT-2 small 推論：載入 safetensors 權重，輸出與參考實作相同的 token | ⬜ |
+| v0.17 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上） | ⬜ |
+| v0.18 | GPU：MLIR `gpu` dialect（這台 iMac 上是 Metal 或 Vulkan，安裝工具鏈前先問）；裝置記憶體與傳輸 | ⬜ |
 
 **驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；GPT-2 small 推論與
 參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）。
@@ -54,4 +55,6 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 |---|---|
 | 2026-12-25 | leeai 成立，接手 Lee roadmap1.x 原 v1.10、v1.11 與 M13 的 AI 工作；Lee 的 `Std.Tensor`、`Std.TensorAD`、`Std.AD`、`Std.Nn` 留在 Lee 當範例 |
 | 2026-12-25 | 張量用 `Array Float` 連續儲存、形狀只在型別（不在執行時期另存）；元素個數的不變量由建構函數維持（`Tensor.mk` 只在本模組使用） |
+| 2026-12-25 | MLIR 後端提前到 v0.9–v0.10（使用者要求「記得要支援 MLIR」）：本機已有 MLIR，不必安裝；它同時解決純 Lee 計算太慢的問題，C 核心（v0.7）改為等 Lee 的 FFI 需求 |
+| 2026-12-25 | 改用發佈版 lee 1.3.0（PATH 上）測試；它沒有二進位檔 I/O，以 `xxd` 繞過 |
 | 2026-12-25 | 自動微分先用追蹤式 tape（`G` monad）而不是編譯器轉換：不必改 Lee，tape 本身就是後端要編譯的 IR |

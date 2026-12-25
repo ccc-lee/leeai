@@ -1,0 +1,120 @@
+/-! Datasets: IDX files (MNIST), shuffling and mini-batches. -/
+import Leeai.Tensor
+
+namespace Leeai
+
+/-- Bytes `[i, i + k)` as a big-endian number. -/
+def beNat (b : Array UInt8) (i k : Nat) : Nat :=
+  (List.range k).foldl (fun acc j => acc * 256 + (b.getD (i + j) 0).toNat) 0
+
+/-- Bytes `[i, i + k)` as a little-endian number. -/
+def leNat (b : Array UInt8) (i k : Nat) : Nat :=
+  (List.range k).foldl (fun acc j => acc + (b.getD (i + j) 0).toNat * 256 ^ j) 0
+
+/-- An IDX file: element type code, dimensions, and the offset of the data. -/
+structure Idx where
+  code : Nat
+  dims : List Nat
+  offset : Nat
+
+/-- The header of an IDX file (`0 0 type rank`, then `rank` big-endian sizes). -/
+def Idx.parse (b : Array UInt8) : Except String Idx :=
+  if b.size < 4 || beNat b 0 2 != 0 then .error "not an IDX file" else
+  let rank := (b.getD 3 0).toNat
+  let dims := (List.range rank).map (fun k => beNat b (4 + 4 * k) 4)
+  .ok ⟨(b.getD 2 0).toNat, dims, 4 + 4 * rank⟩
+
+/-- The first `n` unsigned-byte items of size `d` as rows scaled to
+`[0, 1]` (MNIST images: `d = 784`). -/
+def Idx.rows (b : Array UInt8) (ix : Idx) (n d : Nat) : Tensor [n, d] :=
+  Tensor.ofFn [n, d] (fun k => (b.getD (ix.offset + k) 0).toNat.toFloat / 255.0)
+
+/-- The first `n` unsigned-byte items as labels. -/
+def Idx.labels (b : Array UInt8) (ix : Idx) (n : Nat) : Ix n :=
+  ⟨(Array.range n).map (fun k => (b.getD (ix.offset + k) 0).toNat)⟩
+
+def hexVal (c : Char) : Nat :=
+  let v := c.val
+  if 48 ≤ v ∧ v ≤ 57 then v - 48 else if 97 ≤ v ∧ v ≤ 102 then v - 87 else if 65 ≤ v ∧ v ≤ 70 then v - 55 else 0
+
+/-- Bytes from hexadecimal text (whitespace ignored). -/
+def ofHex (s : String) : Array UInt8 :=
+  let r := s.data.foldl (fun (acc : Array UInt8 × Option Nat) c =>
+    if c.val == 10 || c.val == 32 || c.val == 13 then acc else
+    match acc.2 with
+    | none => (acc.1, some (hexVal c))
+    | some h => (acc.1.push (UInt8.ofNat (h * 16 + hexVal c)), none)) (Array.empty, none)
+  r.1
+
+def hexDigitC (d : Nat) : Char := Char.ofNat (if d < 10 then 48 + d else 87 + d)
+
+def toHex (b : Array UInt8) : String :=
+  String.mk (b.toList.foldr (fun x acc => hexDigitC (x.toNat / 16) :: hexDigitC (x.toNat % 16) :: acc) [])
+
+/-- Print `msg` and stop with exit code 1. -/
+def die (msg : String) : IO Unit := do
+  IO.eprintln msg
+  IO.exit 1
+
+/-- The output of a command; stops the program if it fails. -/
+def runCmd (cmd : String) (args : List String) : IO String := do
+  match ← IO.Process.output { cmd := cmd, args := args, stdin := "", cwd := none } with
+  | .ok o =>
+    let line := cmd ++ " " ++ " ".intercalate args
+    if o.exitCode != 0 then die s!"{line}: {o.stderr}"
+    return o.stdout
+  | .error e =>
+    die s!"{cmd}: {toString e}"
+    return ""
+
+/-- `len` bytes of a file from byte `off` (`len = 0`: to the end). Lee 1.3.0
+has no binary file input, so this goes through `xxd` (lee-requests #7). -/
+def readBytesAt (path : String) (off len : Nat) : IO (Array UInt8) := do
+  let lenArgs := if len == 0 then [] else ["-l", toString len]
+  let s ← runCmd "xxd" (["-p", "-c", "0", "-s", toString off] ++ lenArgs ++ [path])
+  return ofHex s
+
+/-- The whole file. -/
+def readBytes (path : String) : IO (Array UInt8) := readBytesAt path 0 0
+
+/-- Replace a file's contents with bytes (through `xxd -r -p`). -/
+def writeBytes (path : String) (b : Array UInt8) : IO Unit := do
+  let hex := path ++ ".hex"
+  match ← IO.FS.writeFile hex (toHex b) with
+  | .ok _ => pure ()
+  | .error e => die (toString e)
+  let _ ← runCmd "xxd" ["-r", "-p", hex, path]
+  let _ ← IO.FS.removeFile hex
+  pure ()
+
+/-- `n` examples of `d` features with labels. -/
+structure Dataset (n d : Nat) where
+  x : Tensor [n, d]
+  y : Ix n
+
+/-- MNIST from the IDX files `images` and `labels` (the first `n`). -/
+def Dataset.mnist (images labels : String) (n : Nat) : IO (Dataset n 784) := do
+  let hi ← readBytesAt images 0 16
+  let hl ← readBytesAt labels 0 8
+  match Idx.parse hi, Idx.parse hl with
+  | .ok ii, .ok il =>
+    if ii.dims.getD 0 0 < n || il.dims.getD 0 0 < n then
+      die s!"{images} has fewer than {n} examples"
+    let bi ← readBytesAt images ii.offset (n * 784)
+    let bl ← readBytesAt labels il.offset n
+    return ⟨Idx.rows bi ⟨ii.code, ii.dims, 0⟩ n 784, Idx.labels bl ⟨il.code, il.dims, 0⟩ n⟩
+  | _, _ =>
+    die s!"{images} or {labels} is not an IDX file"
+    return ⟨Tensor.zeros _, ⟨Array.empty⟩⟩
+
+/-- The examples at positions `idx` (a mini-batch of size `b`). -/
+def Dataset.batch {n d : Nat} (ds : Dataset n d) (b : Nat) (idx : Array Nat) : Dataset b d :=
+  let ix : Ix b := ⟨idx⟩
+  ⟨ds.x.gatherRows ix, ⟨idx.map (fun i => ds.y.data.getD i 0)⟩⟩
+
+/-- The mini-batches of size `b` of one epoch, in the order `perm` (a
+permutation of the example indices); a last partial batch is dropped. -/
+def batchIndices (perm : Array Nat) (b : Nat) : List (Array Nat) :=
+  (List.range (perm.size / (if b == 0 then 1 else b))).map (fun k => perm.extract (k * b) (k * b + b))
+
+end Leeai

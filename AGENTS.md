@@ -15,17 +15,20 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Nn.lee`: `Store` of parameters, handles `P s` (a training tape starts with every parameter as a leaf, so
   parameter k is node k: `p.v`), `Init` monad for building models, `Linear`, `mseLoss`, `crossEntropy`,
   `lossAndGrad`, `forwardWith`; `Optim.lee`: SGD/Adam/AdamW, `Schedule`, `clipGradNorm`.
+- `Data.lee`: `readBytesAt`/`writeBytes` (through `xxd`: Lee 1.3.0 has no binary I/O), IDX/MNIST `Dataset`,
+  batches; `Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`. MNIST:
+  `scripts/get-mnist.sh` → `data/mnist` (gitignored); examples using it start with `-- needs: data/mnist`.
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
   natively by `test.sh` and must print their `-- expect:` lines (the spiral example takes ~30 s native, far
   longer on the debug VM). Print floats rounded (`Leeai.fmt`) so outputs are stable.
-- Run `./test.sh` before each commit (`LEE` defaults to `/Users/Shared/ccc/2027/lee/target/debug/lee`, Lee 1.2 or newer;
-  the `lee` on PATH is 0.130 and too old). The debug VM is slow: keep test sizes tiny; use `lee build` for
-  anything heavy.
+- Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH: the released Lee 1.3.0, installed with
+  `cargo install --git https://github.com/ccc2027/lee --tag v1.3.0 lee`; `LEE=…/lee/target/debug/lee` tries the
+  newest unreleased Lee, whose debug VM is much slower). Keep test sizes tiny; use `lee build` for anything heavy.
 - Never edit the lee repo: write needs into `doc/lee-requests.md` and work around them.
-- Machine: 8 GB iMac, no NVIDIA GPU. Ask the user before downloading datasets/weights or installing MLIR/LLVM/GPU
-  toolchains. Data goes in `data/` (gitignored).
+- Machine: 8 GB iMac, no NVIDIA GPU. Datasets and weights may be downloaded without asking (user, 2026-12-25);
+  ask before installing MLIR/LLVM/GPU toolchains. Data goes in `data/` (gitignored).
 - Commits: `<area>: <what changed>`, one per version step; mark the version ✅ in the roadmap. Don't push
   without the user's OK.
 
@@ -43,4 +46,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Shape functions in result types must be `@[reducible]` and structurally recursive (`Shape.select`, not
   `List.map`), or unification fails.
 - `⟨← a, ← b⟩` is not accepted in `do`: bind each with `let` first.
+- In `def A.f`, a call `B.f` (same last name) resolves to `A.f` itself: avoid such names (`Safetensors.decode`).
+- `throw` in an `Except` `do` cannot infer its type: write `(Except.error e : Except String Unit)`; `IO` has no
+  `throw`: use `die`.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

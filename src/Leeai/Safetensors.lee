@@ -1,0 +1,151 @@
+/-! The safetensors format: an 8-byte little-endian header length, a JSON
+header (`{"name": {"dtype": "F32", "shape": [..], "data_offsets": [b, e]}, …}`),
+then the raw little-endian data. Reads F32, F64, F16 and BF16; writes F32
+(rounded to nearest even) or F64 (exact). Also IEEE single ↔ double
+conversion on bit patterns. -/
+import Std.Json
+import Leeai.Data
+import Leeai.Nn
+
+namespace Leeai
+
+/-- A double from the bits of an IEEE single. -/
+def f32ToFloat (b : Nat) : Float :=
+  let s := (b / 2147483648) % 2
+  let e := (b / 8388608) % 256
+  let m := b % 8388608
+  let sign := if s == 1 then -1.0 else 1.0
+  if e == 255 then (if m == 0 then sign * Float.inf else Float.nan)
+  else if e == 0 then sign * m.toFloat * Float.pow 2.0 (-149.0)
+  else Float.ofBits (s * 9223372036854775808 + (e + 896) * 4503599627370496 + m * 536870912)
+
+/-- A double from the bits of an IEEE half. -/
+def f16ToFloat (b : Nat) : Float :=
+  let s := (b / 32768) % 2
+  let e := (b / 1024) % 32
+  let m := b % 1024
+  let sign := if s == 1 then -1.0 else 1.0
+  if e == 31 then (if m == 0 then sign * Float.inf else Float.nan)
+  else if e == 0 then sign * m.toFloat * Float.pow 2.0 (-24.0)
+  else sign * (1024 + m).toFloat * Float.pow 2.0 (e.toFloat - 25.0)
+
+/-- `v / 2^k` rounded to nearest, ties to even. -/
+def roundShift (v k : Nat) : Nat :=
+  if k == 0 then v else
+  let p := 2 ^ k
+  let q := v / p
+  let r := v % p
+  if 2 * r > p || (2 * r == p && q % 2 == 1) then q + 1 else q
+
+/-- The bits of the IEEE single nearest to a double. -/
+def floatToF32 (x : Float) : Nat :=
+  let b := x.toBits
+  let s := (b / 9223372036854775808) % 2
+  let e := (b / 4503599627370496) % 2048
+  let m := b % 4503599627370496
+  let sb := s * 2147483648
+  if e == 2047 then sb + 255 * 8388608 + (if m == 0 then 0 else 4194304)
+  else if e ≤ 896 then
+    -- below the normal range: a subnormal single (units of 2^-149) or zero
+    if e == 0 || 926 - e > 60 then sb else sb + roundShift (4503599627370496 + m) (926 - e)
+  else
+    let r := roundShift ((e - 896) * 4503599627370496 + m) 29
+    if 255 * 8388608 ≤ r then sb + 255 * 8388608 else sb + r
+
+def leBytes (v k : Nat) : List UInt8 := (List.range k).map (fun j => UInt8.ofNat (v / 256 ^ j % 256))
+
+/-- One tensor of a safetensors file. -/
+structure STensor where
+  name : String
+  dtype : String
+  shape : Shape
+  data : Array Float
+
+instance : Inhabited STensor := ⟨⟨"", "F32", [], Array.empty⟩⟩
+
+/-- As a tensor of shape `s`, if it has that shape. -/
+def STensor.as (t : STensor) (s : Shape) : Option (Tensor s) :=
+  if t.shape == s then some (Tensor.ofArray s t.data) else none
+
+def bytesToString (b : Array UInt8) (i j : Nat) : String :=
+  String.mk ((List.range (j - i)).map (fun k => Char.ofNat (b.getD (i + k) 0).toNat))
+
+/-- Element `k` of a tensor stored from byte `base`. -/
+def decodeAt (b : Array UInt8) (dtype : String) (base k : Nat) : Float :=
+  if dtype == "F32" then f32ToFloat (leNat b (base + 4 * k) 4)
+  else if dtype == "F64" then Float.ofBits (leNat b (base + 8 * k) 8)
+  else if dtype == "F16" then f16ToFloat (leNat b (base + 2 * k) 2)
+  else if dtype == "BF16" then f32ToFloat (leNat b (base + 2 * k) 2 * 65536)
+  else 0.0
+
+def dtypeSize (dtype : String) : Nat :=
+  if dtype == "F64" then 8 else if dtype == "F32" then 4 else 2
+
+/-- Parse a whole safetensors file. -/
+def Safetensors.decode (b : Array UInt8) : Except String (List STensor) := do
+  let n := leNat b 0 8
+  if b.size < 8 + n then (Except.error "truncated safetensors header" : Except String Unit)
+  let j ← Json.parse (bytesToString b 8 (8 + n))
+  let kvs ← match j.getObj? with
+    | some kvs => pure kvs
+    | none => (Except.error "safetensors header is not an object" : Except String (List (String × Json)))
+  let base := 8 + n
+  let mut out : List STensor := []
+  for (name, e) in kvs do
+    if name == "__metadata__" then continue
+    let dtype := ((e.get? "dtype").bind Json.getStr?).getD ""
+    let shape := (((e.get? "shape").bind Json.getArr?).getD []).map (fun d => d.getNat?.getD 0)
+    let offs := (((e.get? "data_offsets").bind Json.getArr?).getD []).map (fun d => d.getNat?.getD 0)
+    let start := base + offs.getD 0 0
+    let count := Shape.numel shape
+    if !(dtype == "F32" || dtype == "F64" || dtype == "F16" || dtype == "BF16") then
+      (Except.error s!"{name}: unsupported dtype {dtype}" : Except String Unit)
+    if offs.getD 1 0 - offs.getD 0 0 != count * dtypeSize dtype then
+      (Except.error s!"{name}: data_offsets do not match the shape" : Except String Unit)
+    let data := (Array.range count).map (fun k => decodeAt b dtype start k)
+    out := out ++ [⟨name, dtype, shape, data⟩]
+  return out
+
+def Safetensors.readFile (path : String) : IO (List STensor) := do
+  IO.ofExcept (Safetensors.decode (← readBytes path))
+
+/-- The bytes of a safetensors file holding `ts` (each `(name, shape,
+data)`), in `dtype` `"F32"` or `"F64"`. -/
+def Safetensors.encode (dtype : String) (ts : List (String × Shape × Array Float)) : Array UInt8 :=
+  let sz := dtypeSize dtype
+  let (entries, total) := ts.foldl (fun (acc : List (String × Json) × Nat) (t : String × Shape × Array Float) =>
+    let n := t.2.2.size * sz
+    let e : Json := .obj [("dtype", .str dtype), ("shape", .arr (t.2.1.map toJson)),
+      ("data_offsets", .arr [toJson acc.2, toJson (acc.2 + n)])]
+    (acc.1 ++ [(t.1, e)], acc.2 + n)) ([], 0)
+  let _ := total
+  let hdr0 := (Json.obj entries).compress
+  let hdr := hdr0 ++ String.replicate ((8 - hdr0.length % 8) % 8) ' '
+  let hb : List UInt8 := hdr.data.map (fun c => UInt8.ofNat c.val)
+  let body : List UInt8 := ts.foldr (fun t acc =>
+    (t.2.2.toList.foldr (fun x a =>
+      (if dtype == "F64" then leBytes x.toBits 8 else leBytes (floatToF32 x) 4) ++ a) []) ++ acc) []
+  (leBytes hb.length 8 ++ hb ++ body).toArray
+
+def Safetensors.writeFile (path : String) (dtype : String) (ts : List (String × Shape × Array Float)) : IO Unit := do
+  writeBytes path (Safetensors.encode dtype ts)
+
+/-- Save every parameter of a store as `p0`, `p1`, …. -/
+def Store.save (st : Store) (path : String) (dtype : String) : IO Unit :=
+  Safetensors.writeFile path dtype ((List.range st.size).map (fun k =>
+    (s!"p{k}", st.shapes.getD k [], st.vals.getD k Array.empty)))
+
+/-- Replace the store's parameters by those saved with `Store.save` (the
+shapes must agree). -/
+def Store.load (st : Store) (path : String) : IO Store := do
+  let ts ← Safetensors.readFile path
+  let mut vals := st.vals
+  for k in List.range st.size do
+    match ts.find? (fun t => t.name == s!"p{k}") with
+    | some t =>
+      if t.shape == st.shapes.getD k [] then vals := vals.set! k t.data
+      else die s!"p{k}: shape {Shape.toString t.shape}, expected {Shape.toString (st.shapes.getD k [])}"
+    | none => die s!"p{k} missing from {path}"
+  return { st with vals := vals }
+
+end Leeai

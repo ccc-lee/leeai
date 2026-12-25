@@ -2,14 +2,15 @@
 # leeai's tests: `lee test` runs every tests/**/*.lee (its `-- expect:` lines), then every
 # examples/*.lee is built natively (`lee build`, the VM is too slow for training) and must print its
 # `-- expect:` lines.
-# LEE: the lee executable (default: the Lee 1.2 build in ../lee, else lee on PATH).
+# An example marked `-- leeai: slow` runs only with --all; one marked `-- needs: DIR` is skipped when DIR
+# is missing (data/ is downloaded by scripts/, not committed).
+# LEE: the lee executable (default: lee on PATH, Lee 1.3 or newer).
 set -e
 cd "$(dirname "$0")"
-if [ -z "$LEE" ]; then
-  if [ -x ../lee/target/debug/lee ]; then LEE=../lee/target/debug/lee; else LEE=lee; fi
-fi
+LEE="${LEE:-lee}"
 case "$LEE" in /*) ;; */*) LEE="$(cd "$(dirname "$LEE")" && pwd)/$(basename "$LEE")";; esac
 export LEE
+all=0; [ "$1" = "--all" ] && { all=1; shift; }
 echo "using $("$LEE" --version)"
 "$LEE" check
 "$LEE" test "$@"
@@ -19,9 +20,12 @@ for f in examples/*.lee; do
   [ -e "$f" ] || continue
   n=$(basename "$f" .lee)
   [ -n "$1" ] && case "$n" in *"$1"*) ;; *) continue;; esac
+  if [ $all = 0 ] && grep -q '^-- leeai: slow' "$f"; then echo "example $n skipped (slow; --all)"; continue; fi
+  need=$(sed -n 's/^-- needs: \([^ ]*\).*/\1/p' "$f")
+  if [ -n "$need" ] && [ ! -e "$need" ]; then echo "example $n skipped (needs $need)"; continue; fi
   grep '^-- expect: ' "$f" | sed 's/^-- expect: //' > "build/test/$n.want"
   if "$LEE" build -o "build/test/$n" "$f" > "build/test/$n.out" 2>&1 &&
-     "build/test/$n" > "build/test/$n.out" 2>&1 && diff "build/test/$n.want" "build/test/$n.out" > /dev/null; then
+     "build/test/$n" > "build/test/$n.out" 2> "build/test/$n.err" && diff "build/test/$n.want" "build/test/$n.out" > /dev/null; then
     echo "example $n ok"
   else
     echo "example $n FAILED"; diff "build/test/$n.want" "build/test/$n.out" | head -10; fail=1

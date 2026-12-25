@@ -8,5 +8,7 @@ repository，先以 workaround 處理，Lee 改好後再移除。
 | 1 | 不裝箱的浮點陣列（例如 `FloatArray`：連續的 `double`，`get`/`set`/`size`/`push`，唯一參照時就地更新，可以把指標交給 `@[extern_c]` 的 C 函數）。`Array Float` 每個元素都是一個裝箱的值，矩陣乘法在原生程式上約 160 ns／乘加（C 約 1 ns），VM 上約 4 µs | 用 `Array Float`；熱點之後以 C 核心（v0.7）處理 | 待 Lee |
 | 2 | `@[extern_c]` 能收發 `Array Float`（或 #1 的 `FloatArray`）與 `Array Nat`，讓 C 核心直接讀寫張量資料 | 尚無 | 待 Lee |
 | 3 | `lee test` 與 `lee.toml` 能指定 `--ffi` 的 C 檔，讓用到 C 核心的測試照常由 `lee test` 執行 | `test.sh` 另外以 `lee run --ffi` 執行 | 待 Lee |
-| 4 | 安裝的 `lee`（PATH 上是 0.130.0，沒有 `lee self update`）落後於 Lee 1.2.0；需要發佈新版或讓舊版能更新 | `test.sh` 讀 `LEE`，預設用 `/Users/Shared/ccc/2027/lee/target/debug/lee` | 待 Lee |
+| 4 | 安裝的 `lee`（PATH 上是 0.130.0，沒有 `lee self update`）落後於 Lee 1.2.0；需要發佈新版或讓舊版能更新 | 使用者以 `cargo install --git … --tag v1.3.0 lee` 裝了 1.3.0；`test.sh` 改用 PATH 上的 `lee` | 已解決（2026-12-25） |
 | 5 | `lee check` 停不下來：`do` 區塊裡外層 `for` 有 `let mut`，內層 `for` 的 `if` 更新兩個 `let mut`，結果型別是 4 維的 `Tensor`（重現：`doc/repro/hang_pool_grad.lee`；較簡單的版本不會卡） | 內層迴圈改成 `List.foldl`（`Tensor.poolArgmax`） | 待 Lee |
+| 6 | 在 `def A.f` 裡呼叫另一個命名空間的同名函數 `B.f`（如 `Safetensors.parse` 裡的 `Json.parse`、`Store.load` 裡的 `Safetensors.load`）會解析成 `A.f` 自己，報成「遞迴」；`throw` 在 `Except` 的 `do` 裡推不出型別；`IO` 沒有 `throw`／`userError` | 改名（`Safetensors.decode`、`readFile`、`writeFile`）；寫成 `(Except.error … : Except String Unit)`；`die` 印訊息後 `IO.exit 1` | 待 Lee |
+| 7 | 發佈版 1.3.0 沒有 `IO.FS.readBinFile`／`writeBinFile`（Lee 的 main 已有）；需要發佈含二進位檔 I/O 的版本，最好有不裝箱的 `ByteArray`（讀 500 MB 的 GPT-2 權重時，`Array UInt8` 每個位元組佔 8 bytes） | `Leeai.readBytesAt`／`writeBytes` 經 `xxd` 轉十六進位文字，只讀需要的區段 | 待 Lee |
