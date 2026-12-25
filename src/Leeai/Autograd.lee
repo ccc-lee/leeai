@@ -112,6 +112,15 @@ def reshape {s : Shape} (a : V s) (b : Shape) (_ : Shape.numel s = Shape.numel b
 
 def flatten {s : Shape} (a : V s) : G (V [s.numel]) := op1 .reshape a [s.numel]
 
+/-- Flatten all but the first (batch) axis. -/
+def flattenBatch {n : Nat} {s : Shape} (a : V (n :: s)) : G (V [n, s.numel]) := op1 .reshape a [n, s.numel]
+
+/-- Add a per-channel bias `b : [c]` to `a : [n, c, h, w]`. -/
+def addChannel {n c h w : Nat} (a : V [n, c, h, w]) (b : V [c]) : G (V [n, c, h, w]) := do
+  let r : V [c, 1, 1] ← op1 .reshape b [c, 1, 1]
+  let bb ← broadcast r [n, c, h, w]
+  add a bb
+
 /-- The sum of all elements. -/
 def sum {s : Shape} (a : V s) : G (V []) := sumTo a []
 

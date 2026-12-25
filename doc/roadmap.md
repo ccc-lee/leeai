@@ -37,7 +37,7 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 | v0.8 | 資料：IDX（MNIST）讀取、資料集與 batch、隨機打亂；safetensors 讀寫（F32／F64／F16／BF16，F32 就近捨入）；`scripts/get-mnist.sh`；`examples/mnist_mlp.lee`（784-64-10，2000 張訓練，測試準確率 85%） | ✅ |
 | v0.9 | MLIR 後端 I（提前，使用者要求；本機已有 Homebrew LLVM 22 的 `mlir-opt`／`mlir-runner`）：IR 的前向圖降到 `linalg`／`tensor`／`arith`／`math`，經 LLVM 跑在 CPU；結果與 Lee 直譯器比對（`Leeai.Mlir`：所有 IR 運算，含 conv／pool（`linalg.conv_2d_nchw_fchw`、`pooling_nchw_*`）與 softmax；輸出以 `arith.bitcast` 印成 64 位元，`tests/mlir.lee` 誤差 < 1e-12） | ✅ |
 | v0.10 | MLIR 後端 II：反向傳播也成為 IR（`gradNodes` 以既有運算加上 `…Back` 運算產生梯度節點，`tests/gradir.lee` 與 `backward` 完全相同，`tests/mlir.lee` 編譯後也相同）；整個訓練（取批次、前向、反向、SGD／Adam／AdamW 更新）編譯成一個帶 `scf.for` 的 MLIR 程式（`Leeai.Mlir.train`，`tests/mlirtrain.lee` 每步損失與最終參數與 Lee 迴圈相同）；`examples/mnist_mlir.lee`：與 `mnist_mlp.lee` 相同的每個 epoch 損失（1.393、0.519、0.363、0.288）與測試準確率 0.853，總時間 7 秒（直譯器原生 384 秒，約 55 倍；其中 mlir-runner `-O3` 約 1.2 秒） | ✅ |
-| v0.11 | CNN：Conv2d（stride、padding）、MaxPool／AvgPool、Flatten；LeNet 在 MNIST 上收斂（走 MLIR） | ⬜ |
+| v0.11 | CNN：`Conv2d` 層（stride、padding、每通道偏差 `V.addChannel`）、MaxPool／AvgPool、`V.flattenBatch`；`LeNet`（ReLU、max pooling）；`tests/mlirtrain.lee` 的小 CNN 經 MLIR 訓練與 Lee 迴圈逐步相同；`examples/lenet.lee`：2000 張 MNIST、4 個 epoch，損失 1.861→0.249，測試準確率 0.906，總時間 18 秒（MLIR 訓練約 10 秒） | ✅ |
 | v0.12 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |
 | v0.13 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
 | v0.14 | 字元級 GPT：訓練與取樣（temperature、top-k） | ⬜ |

@@ -2,6 +2,41 @@
 import Leeai
 open Leeai
 
+/-- Lee's loop over the batches of `order` (as `Mlir.train` takes them). -/
+def reference {b d c : Nat} (data : IntData) (st : Store) (f : V [b, d] → V [b, c] → G (V [])) (order : Array Nat)
+    (steps : Nat) (sched : Schedule) (method : Method) : Store × Array Float := Id.run do
+  let mut st := st
+  let mut o := Optim.new method sched
+  let mut ls : Array Float := Array.empty
+  for t in List.range steps do
+    let idx := order.extract (t * b) (t * b + b)
+    let x : Tensor [b, d] := Tensor.ofFn [b, d] (fun k =>
+      (data.xs.getD (idx.getD (k / d) 0 * d + k % d) 0).toFloat / data.scale)
+    let y : Tensor [b, c] := Tensor.ofFn [b, c] (fun k =>
+      if data.ys.getD (idx.getD (k / c) 0) 0 == k % c then 1.0 else 0.0)
+    let (l, gs) := lossAndGrad st (do f (← V.const x) (← V.const y))
+    ls := ls.push l
+    let (o', st') := o.step st gs
+    o := o'
+    st := st'
+  return (st, ls)
+
+def compareRuns {b d c : Nat} (name : String) (data : IntData) (st : Store) (f : V [b, d] → V [b, c] → G (V []))
+    (epochs : Nat) (method : Method) : IO Unit := do
+  let per := data.n / b
+  let steps := epochs * per
+  let sched := Schedule.warmupCosine 0.1 0.01 2 steps
+  let (st1, ls1) ← Mlir.train st b data f epochs sched method (Rng.seed 5) s!"build/train_{name}"
+  -- the same order as Mlir.train: one permutation per epoch, full batches only
+  let (order, _) := (List.range epochs).foldl (fun (acc : Array Nat × Rng) _ =>
+    let (p, g') := Rng.perm data.n acc.2
+    (acc.1 ++ p.extract 0 (per * b), g')) (Array.empty, Rng.seed 5)
+  let (st2, ls2) := reference data st f order steps sched method
+  let d1 := (ls1.zipWith ls2 (fun a b => Float.abs (a - b))).foldl Float.max 0.0
+  let d2 := (st1.vals.zipWith st2.vals (fun a b => (a.zipWith b (fun x y => Float.abs (x - y))).foldl Float.max 0.0)).foldl Float.max 0.0
+  IO.println s!"{name}: {ls1.size} steps, losses agree {decide (d1 < 1e-9)}, parameters agree {decide (d2 < 1e-9)}"
+
+-- an MLP on 12 examples of 3 features
 def data : IntData :=
   ⟨12, 3, #[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1, 1, 0, 2, 3, 3, 5, 0, 1, 4, 4, 4, 9, 1, 2, 0, 0, 7, 3, 8, 8, 6, 2, 5],
    10.0, #[0, 1, 2, 0, 1, 2, 2, 1, 0, 0, 1, 2], 3⟩
@@ -19,42 +54,33 @@ def loss (m : Net) (x : V [4, 3]) (y : V [4, 3]) : G (V []) := do
   let h ← V.tanh (← m.l1.apply x)
   crossEntropyOneHot (← m.l2.apply h) y
 
-/-- Lee's loop over the same batches. -/
-def reference (m : Net) (st : Store) (order : Array Nat) (steps : Nat) (sched : Schedule) (method : Method) :
-    Store × Array Float := Id.run do
-  let mut st := st
-  let mut o := Optim.new method sched
-  let mut ls : Array Float := Array.empty
-  for t in List.range steps do
-    let idx := order.extract (t * 4) (t * 4 + 4)
-    let x : Tensor [4, 3] := Tensor.ofFn [4, 3] (fun k =>
-      (data.xs.getD (idx.getD (k / 3) 0 * 3 + k % 3) 0).toFloat / data.scale)
-    let y : Tensor [4, 3] := Tensor.ofFn [4, 3] (fun k =>
-      if data.ys.getD (idx.getD (k / 3) 0) 0 == k % 3 then 1.0 else 0.0)
-    let (l, gs) := lossAndGrad st (do loss m (← V.const x) (← V.const y))
-    ls := ls.push l
-    let (o', st') := o.step st gs
-    o := o'
-    st := st'
-  return (st, ls)
+-- a small CNN on 8 images of 6 × 6
+def images : IntData :=
+  ⟨8, 36, (Array.range (8 * 36)).map (fun k => (k * 7 + k / 36 * 3) % 11), 10.0, #[0, 1, 1, 0, 1, 0, 0, 1], 2⟩
 
-def compareRuns (name : String) (method : Method) : IO Unit := do
-  let (m, st) := Net.init.run 3
-  let sched := Schedule.warmupCosine 0.1 0.01 2 9
-  let (st1, ls1) ← Mlir.train st 4 data (loss m) 3 sched method (Rng.seed 5) s!"build/train_{name}"
-  -- the same order as Mlir.train: one permutation per epoch
-  let (p1, g1) := Rng.perm 12 (Rng.seed 5)
-  let (p2, g2) := Rng.perm 12 g1
-  let (p3, _) := Rng.perm 12 g2
-  let (st2, ls2) := reference m st (p1 ++ p2 ++ p3) 9 sched method
-  let d1 := (ls1.zipWith ls2 (fun a b => Float.abs (a - b))).foldl Float.max 0.0
-  let d2 := (st1.vals.zipWith st2.vals (fun a b => (a.zipWith b (fun x y => Float.abs (x - y))).foldl Float.max 0.0)).foldl Float.max 0.0
-  IO.println s!"{name}: {ls1.size} steps, losses agree {decide (d1 < 1e-9)}, parameters agree {decide (d2 < 1e-9)}"
+structure Cnn where
+  c : Conv2d 1 2 3
+  l : Linear 18 2
+
+def Cnn.init : Init Cnn := do
+  let c ← Conv2d.init 1 2 3
+  let l ← Linear.init 18 2
+  return ⟨c, l⟩
+
+def cnnLoss (m : Cnn) (x : V [4, 36]) (y : V [4, 2]) : G (V []) := do
+  let im ← V.reshape x [4, 1, 6, 6] (by decide)
+  let h ← V.relu (← m.c.apply 1 1 im)
+  let p ← V.maxPool2d 2 h
+  crossEntropyOneHot (← m.l.apply (← V.flattenBatch p)) y
 
 def main : IO Unit := do
-  compareRuns "adam" Method.adamDefault
-  compareRuns "adamw" (Method.adamW 0.1)
-  compareRuns "sgd" (.sgd 0.9 0.01)
+  let (m, st) := Net.init.run 3
+  compareRuns "adam" data st (loss m) 3 Method.adamDefault
+  compareRuns "adamw" data st (loss m) 3 (Method.adamW 0.1)
+  compareRuns "sgd" data st (loss m) 3 (.sgd 0.9 0.01)
+  let (cm, cst) := Cnn.init.run 4
+  compareRuns "cnn" images cst (cnnLoss cm) 3 Method.adamDefault
 -- expect: adam: 9 steps, losses agree true, parameters agree true
 -- expect: adamw: 9 steps, losses agree true, parameters agree true
 -- expect: sgd: 9 steps, losses agree true, parameters agree true
+-- expect: cnn: 6 steps, losses agree true, parameters agree true

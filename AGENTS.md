@@ -13,7 +13,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Ops.lee`: `TensorOps m T` (instances `Id Tensor` = eval, `Id Dual` = forward, `G V` = reverse); generic
   functions are wrapped as `ScalarFn s` (`⟨f⟩`) and run with `.eval`, `.jvp`, `.grad`.
 - `Nn.lee`: `Store` of parameters, handles `P s` (a training tape starts with every parameter as a leaf, so
-  parameter k is node k: `p.v`), `Init` monad for building models, `Linear`, `mseLoss`, `crossEntropy`,
+  parameter k is node k: `p.v`), `Init` monad for building models, `Linear`, `Conv2d`, `LeNet`, `mseLoss`, `crossEntropy`,
   `lossAndGrad`, `forwardWith`; `Optim.lee`: SGD/Adam/AdamW, `Schedule`, `clipGradNorm`.
 - `Data.lee`: `readBytesAt`/`writeBytes` (through `xxd`: Lee 1.3.0 has no binary I/O), IDX/MNIST `Dataset`,
   batches; `Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`. MNIST:

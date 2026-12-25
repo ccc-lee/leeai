@@ -91,6 +91,52 @@ def Linear.apply {i o n : Nat} (l : Linear i o) (x : V [n, i]) : G (V [n, o]) :=
   let y ← V.matmul x l.w.v
   V.addRow y l.b.v
 
+/-- A 2-D convolution with `c` input and `o` output channels, a `k × k`
+kernel and a bias. -/
+structure Conv2d (c o k : Nat) where
+  w : P [o, c, k, k]
+  b : P [o]
+
+/-- PyTorch's default: uniform in `±1/√(c k²)`. -/
+def Conv2d.init (c o k : Nat) : Init (Conv2d c o k) := do
+  let a := 1.0 / Float.sqrt (c * k * k).toFloat
+  let w ← paramUniform [o, c, k, k] a
+  let b ← paramUniform [o] a
+  return ⟨w, b⟩
+
+def Conv2d.apply {c o k n h w : Nat} (l : Conv2d c o k) (stride pad : Nat) (x : V [n, c, h, w]) :
+    G (V [n, o, Tensor.convOut h k stride pad, Tensor.convOut w k stride pad]) := do
+  let y ← V.conv2d stride pad x l.w.v
+  V.addChannel y l.b.v
+
+/-- LeNet-5 (ReLU and max pooling) for `1 × 28 × 28` images: conv 5×5 (6,
+padding 2), pool, conv 5×5 (16), pool, then 400-120-84-10. -/
+structure LeNet where
+  c1 : Conv2d 1 6 5
+  c2 : Conv2d 6 16 5
+  f1 : Linear 400 120
+  f2 : Linear 120 84
+  f3 : Linear 84 10
+
+def LeNet.init : Init LeNet := do
+  let c1 ← Conv2d.init 1 6 5
+  let c2 ← Conv2d.init 6 16 5
+  let f1 ← Linear.init 400 120
+  let f2 ← Linear.init 120 84
+  let f3 ← Linear.init 84 10
+  return ⟨c1, c2, f1, f2, f3⟩
+
+/-- The logits of a batch of images. -/
+def LeNet.apply {n : Nat} (m : LeNet) (x : V [n, 1, 28, 28]) : G (V [n, 10]) := do
+  let h1 ← V.relu (← m.c1.apply 1 2 x)
+  let p1 ← V.maxPool2d 2 h1
+  let h2 ← V.relu (← m.c2.apply 1 0 p1)
+  let p2 ← V.maxPool2d 2 h2
+  let f ← V.flattenBatch p2
+  let a1 ← V.relu (← m.f1.apply f)
+  let a2 ← V.relu (← m.f2.apply a1)
+  m.f3.apply a2
+
 /-! ## Losses -/
 
 /-- The mean squared error. -/
