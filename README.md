@@ -6,7 +6,7 @@ neural-network library.
 
 - Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md)
 - What leeai needs from Lee: [doc/lee-requests.md](doc/lee-requests.md)
-- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.3 or newer)
+- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer)
 
 ```lean
 import Leeai

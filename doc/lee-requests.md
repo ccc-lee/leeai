@@ -15,4 +15,4 @@ repository，先以 workaround 處理，Lee 改好後再移除。
 | 8 | `s!` 插值：`{…}` 裡不能有字串字面值（`{f ["a"]}`）；某些插值之後 `\{` 報 unknown escape；`let f (x : T) : R := …` 區域函數不能寫 | 輔助定義、`{lb}`、`let f := fun (x : T) => …` | 待 Lee |
 | 9 | 字串串接很慢：`", ".intercalate` 串 150 萬個短字串要 372 秒（每次 `++` 都複製整個字串，成為平方時間）；`String.mk` 一個字元串列則是線性的。希望 `intercalate`／`String.join` 是線性時間，或有 `String` builder | `Leeai.Mlir.joinA` 先串字元串列再 `String.mk`（0.5 秒） | 待 Lee |
 | 10 | `Std.Zip`：寫入不壓縮的項目時，可選擇讓每個檔案的資料對齊 64 位元組（像 `torch.save` 那樣用本地檔頭的 extra 欄位補齊），例如 `Zip.writeAligned 64 files`；`torch.load(mmap=True)` 需要對齊（一般的 `torch.load` 不需要） | 不再需要：`Pt.encode` 用 `Zip.writeAligned 64`（`torch.load(mmap=True)` 已驗證） | 已解決（Lee 1.4.3） |
-| 11 | 讀檔案的一段位元組（例如 `IO.FS.readBinFileRange path off len`，或可 seek 的檔案 handle）。只要 47 MB 的 MNIST 訓練圖中前 2000 張時，`readBinFile` 會把整個檔案讀成裝箱的 `Array UInt8`（範例因此從 9.5 秒變 16.6 秒） | `Leeai.readBytesAt` 先用 `tail -c`／`head -c` 把那一段切成暫存檔，再 `readBinFile` | 待 Lee |
+| 11 | 讀檔案的一段位元組（例如 `IO.FS.readBinFileRange path off len`，或可 seek 的檔案 handle）。只要 47 MB 的 MNIST 訓練圖中前 2000 張時，`readBinFile` 會把整個檔案讀成裝箱的 `Array UInt8`（範例因此從 9.5 秒變 16.6 秒） | 不再需要：`readBytesAt` 用 `IO.FS.readBinFileRange` | 已解決（Lee 1.4.4） |
