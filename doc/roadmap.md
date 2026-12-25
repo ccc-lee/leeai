@@ -81,7 +81,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.24 | 注意力（`Nn/Attention.lee`）：`Embedding`、causal `MultiHeadAttention`（`h` 個寬 `k` 的頭，輸出投影按頭拆開）、pre-norm `TransformerBlock`（GELU 前饋）、decoder-only `Transformer`（token 與位置嵌入、`layers` 層、最後的 LayerNorm）、`Transformer.loss`（給 `Mlir.train` 的 token 模式）；`tests/attention.lee`：多頭注意力的梯度與中央差分相同、因果性（後面的 token 不影響前面的輸出）、Transformer 經 MLIR 與直譯器相同 | ✅ |
 | v0.25 | 字元級 GPT：`sampleLogits`（temperature、top-k）、`Transformer.generate`；`examples/chargpt.lee`：2 層、2 頭的 Transformer 在中文語料上經 MLIR 訓練（15 個 epoch，損失 3.81→0.77，13 秒），取樣（T 0.8、top-5）與貪婪解碼都能續寫（例如「天上 → 天上有白雲」） | ✅ |
 | v0.26 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |
-| v0.27 | 小型 LLM 推論：SmolLM2-135M（使用者要求，取代 GPT-2；Llama 架構：RMSNorm、RoPE、GQA、SwiGLU），載入 Hugging Face 的 safetensors 權重（BF16）與 tokenizer，貪婪解碼輸出與 transformers 參考實作相同的 token；記憶體在 `memcap` 上限內 | ⬜ |
+| v0.27 | 小型 LLM 推論：SmolLM2-135M（使用者要求，取代 GPT-2）。`Nn/Llama.lee`（RMSNorm、RoPE、GQA 加 KV cache、SwiGLU、共用輸出嵌入，以 `Array Float` 逐 token 計算）、`Nn/Tokenizer.lee`（`tokenizer.json` 的位元組層級 BPE：GPT-2 的預切分、數字逐一、依排名合併、UTF-8 解碼）、`Safetensors.index`／`readEntry`（只讀需要的位元組範圍）；`scripts/get-smollm2.sh`；`examples/smollm2.lee`：兩個 prompt 的 token 與貪婪解碼的 8 個 token 都與 transformers 4.57（float32）相同（「Gravity is the force that → holds the Earth and the Moon together.」）。很慢：載入加生成 11 分鐘（每個 token 約 16 秒）、峰值 2.5 GB，所以標成 slow（`./test.sh --all`） | ✅ |
 | v0.28 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上）；ml／rstat 的小性質（例如標準化後平均為 0） | ⬜ |
 | v0.29 | 整張圖在 GPU 上：IREE 的 Metal 後端（輸入就是現有的 linalg MLIR；需要安裝 IREE，先問使用者）或 MLIR `gpu` dialect → SPIR-V → MSL；與 v0.13 的 MPS 路線比較 | ⬜ |
 | v0.30+ | `sci` 的其他套件，每個一版：opt、graph、sym、anim（見「套件」） | ⬜ |

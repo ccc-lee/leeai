@@ -1,0 +1,196 @@
+/-! Llama-architecture language models for inference (SmolLM2-135M and its relatives): RMSNorm, rotary
+position embeddings (non-interleaved halves), grouped-query attention with a KV cache, SwiGLU, tied
+or separate output embeddings. Weights come from a Hugging Face `model.safetensors` (read tensor by tensor),
+the configuration from `config.json`, and a byte-level BPE tokenizer from `tokenizer.json`. The arithmetic
+is on plain `Array Float` (f64) rows: one token at a time, no tape. -/
+import Leeai.Nn.Safetensors
+
+namespace Leeai
+
+namespace Llama
+
+structure Config where
+  dim : Nat
+  hidden : Nat
+  layers : Nat
+  heads : Nat
+  kvHeads : Nat
+  vocab : Nat
+  ropeTheta : Float
+  eps : Float
+  tied : Bool
+
+def Config.headDim (c : Config) : Nat := c.dim / c.heads
+
+/-- A JSON number as a float (`mantissa × 10^(-exponent)`; non-negative mantissas only, as in configs). -/
+def numF (j : Json) (k : String) : Float :=
+  match (j.get? k).bind Json.getNum? with
+  | some x => (x.mantissa.toNat.toFloat) / Float.pow 10.0 x.exponent.toFloat
+  | none => 0.0
+
+def Config.ofJson (j : Json) : Config :=
+  let nat := fun (k : String) => ((j.get? k).bind Json.getNat?).getD 0
+  ⟨nat "hidden_size", nat "intermediate_size", nat "num_hidden_layers", nat "num_attention_heads",
+   nat "num_key_value_heads", nat "vocab_size", numF j "rope_theta", numF j "rms_norm_eps",
+   ((j.get? "tie_word_embeddings").bind Json.getBool?).getD false⟩
+
+/-- The weights of one decoder layer (matrices row-major `[out, in]`, as in PyTorch). -/
+structure Layer where
+  inNorm : Array Float
+  wq : Array Float
+  wk : Array Float
+  wv : Array Float
+  wo : Array Float
+  postNorm : Array Float
+  gate : Array Float
+  up : Array Float
+  down : Array Float
+
+instance : Inhabited Layer := ⟨⟨#[], #[], #[], #[], #[], #[], #[], #[], #[]⟩⟩
+
+
+structure Model where
+  cfg : Config
+  emb : Array Float
+  layers : Array Layer
+  norm : Array Float
+  head : Array Float
+
+/-- `Σ a[i] b[off + i]` for `i < n`. -/
+def dotAt (a b : Array Float) (off n : Nat) : Float := Id.run do
+  let mut s := 0.0
+  for i in List.range (n) do
+    s := s + (a.getD (i) default) * (b.getD (off + i) default)
+  return s
+
+/-- `w x` for `w : [rows, cols]` row-major. -/
+def matvec (w : Array Float) (rows cols : Nat) (x : Array Float) : Array Float :=
+  (Array.range rows).map (fun r => dotAt x w (r * cols) cols)
+
+def rmsnorm (x w : Array Float) (eps : Float) : Array Float :=
+  let ms := (x.foldl (fun s v => s + v * v) 0.0) / x.size.toFloat
+  let r := 1.0 / Float.sqrt (ms + eps)
+  (Array.range x.size).map (fun i => (x.getD (i) default) * r * (w.getD (i) default))
+
+def silu (x : Float) : Float := x / (1.0 + Float.exp (-x))
+
+/-- Rotary embedding at position `pos` of `nh` heads of width `hd` (pairs `i`, `i + hd/2`). -/
+def rope (x : Array Float) (nh hd pos : Nat) (theta : Float) : Array Float :=
+  let half := hd / 2
+  (Array.range (nh * hd)).map (fun q =>
+    let h := q / hd
+    let i := q % hd
+    let j := i % half
+    let ang := pos.toFloat * Float.pow theta (-(2.0 * j.toFloat) / hd.toFloat)
+    let c := Float.cos ang
+    let s := Float.sin ang
+    if i < half then (x.getD (q) default) * c - (x.getD (h * hd + i + half) default) * s
+    else (x.getD (q) default) * c + (x.getD (h * hd + i - half) default) * s)
+
+/-- Keys and values of the positions so far, per layer (each position `kvHeads * headDim` values). -/
+structure Cache where
+  keys : Array (Array Float)
+  vals : Array (Array Float)
+
+def Cache.empty (layers : Nat) : Cache := ⟨Array.mkArray layers Array.empty, Array.mkArray layers Array.empty⟩
+
+/-- The logits after token `tok` at position `pos` (the cache holds positions `< pos`), and the cache. -/
+def Model.step (m : Model) (cache : Cache) (tok pos : Nat) : Array Float × Cache := Id.run do
+  let c := m.cfg
+  let d := c.dim
+  let hd := c.headDim
+  let kvd := c.kvHeads * hd
+  let group := c.heads / c.kvHeads
+  let mut x := m.emb.extract (tok * d) (tok * d + d)
+  let mut cache := cache
+  for l in List.range (c.layers) do
+    let ly := (m.layers.getD (l) default)
+    let h := rmsnorm x ly.inNorm c.eps
+    let q := rope (matvec ly.wq d d h) c.heads hd pos c.ropeTheta
+    let k := rope (matvec ly.wk kvd d h) c.kvHeads hd pos c.ropeTheta
+    let v := matvec ly.wv kvd d h
+    let ks := (cache.keys.getD (l) default) ++ k
+    let vs := (cache.vals.getD (l) default) ++ v
+    cache := ({ keys := cache.keys.set! l ks, vals := cache.vals.set! l vs } : Cache)
+    let n := pos + 1
+    let scale := 1.0 / Float.sqrt hd.toFloat
+    let mut att : Array Float := Array.mkArray d 0.0
+    for hh in List.range (c.heads) do
+      let g := hh / group
+      let sc := (Array.range n).map (fun t => dotAt (q.extract (hh * hd) (hh * hd + hd)) ks (t * kvd + g * hd) hd * scale)
+      let mx := sc.foldl Float.max (-1.0e300)
+      let es := sc.map (fun s => Float.exp (s - mx))
+      let z := es.foldl (· + ·) 0.0
+      for i in List.range (hd) do
+        let o := (List.range n).foldl (fun acc t => acc + (es.getD (t) default) * (vs.getD (t * kvd + g * hd + i) default)) 0.0
+        att := att.set! (hh * hd + i) (o / z)
+    let o := matvec ly.wo d d att
+    x := (Array.range d).map (fun i => (x.getD (i) default) + (o.getD (i) default))
+    let h2 := rmsnorm x ly.postNorm c.eps
+    let gt := matvec ly.gate c.hidden d h2
+    let up := matvec ly.up c.hidden d h2
+    let a := (Array.range c.hidden).map (fun i => silu (gt.getD (i) default) * (up.getD (i) default))
+    let dn := matvec ly.down d c.hidden a
+    x := (Array.range d).map (fun i => (x.getD (i) default) + (dn.getD (i) default))
+  let xf := rmsnorm x m.norm c.eps
+  return (matvec m.head c.vocab d xf, cache)
+
+def argmaxA (a : Array Float) : Nat :=
+  ((Array.range a.size).foldl (fun (acc : Nat × Float) i => if Float.lt acc.2 (a.getD (i) default) then (i, (a.getD (i) default)) else acc) (0, -1.0e300)).1
+
+/-- Greedy decoding: `n` tokens after `prompt` (stopping early at `eos`). -/
+def Model.greedy (m : Model) (prompt : Array Nat) (n eos : Nat) : Array Nat := Id.run do
+  let mut cache := Cache.empty m.cfg.layers
+  let mut logits : Array Float := Array.empty
+  for i in List.range (prompt.size) do
+    let r := m.step cache (prompt.getD (i) default) i
+    logits := r.1
+    cache := r.2
+  let mut out : Array Nat := Array.empty
+  for j in List.range (n) do
+    let t := argmaxA logits
+    if t == eos then break
+    out := out.push t
+    let r := m.step cache t (prompt.size + j)
+    logits := r.1
+    cache := r.2
+  return out
+
+/-- Load `config.json` and `model.safetensors` from a Hugging Face model directory. -/
+def Model.load (dir : String) : IO Model := do
+  let raw ← IO.FS.readFile (dir ++ "/config.json")
+  let cj ← match raw with
+    | .ok t => pure t
+    | .error e => do
+      die (toString e)
+      pure ""
+  let cfg := Config.ofJson ((Json.parse cj).toOption.getD Json.null)
+  let path := dir ++ "/model.safetensors"
+  let idx ← Safetensors.index path
+  let get := fun (name : String) => (do
+    match idx.find? (fun e => e.name == name) with
+    | some e => Safetensors.readEntry path e
+    | none => do
+      die s!"{path}: no tensor {name}"
+      pure (Array.empty : Array Float) : IO (Array Float))
+  let emb ← get "model.embed_tokens.weight"
+  let mut layers : Array Layer := Array.empty
+  for l in List.range (cfg.layers) do
+    let p := s!"model.layers.{l}."
+    let inNorm ← get (p ++ "input_layernorm.weight")
+    let wq ← get (p ++ "self_attn.q_proj.weight")
+    let wk ← get (p ++ "self_attn.k_proj.weight")
+    let wv ← get (p ++ "self_attn.v_proj.weight")
+    let wo ← get (p ++ "self_attn.o_proj.weight")
+    let postNorm ← get (p ++ "post_attention_layernorm.weight")
+    let gate ← get (p ++ "mlp.gate_proj.weight")
+    let up ← get (p ++ "mlp.up_proj.weight")
+    let down ← get (p ++ "mlp.down_proj.weight")
+    layers := layers.push ⟨inNorm, wq, wk, wv, wo, postNorm, gate, up, down⟩
+  let norm ← get "model.norm.weight"
+  let head ← if cfg.tied then pure emb else get "lm_head.weight"
+  return ⟨cfg, emb, layers, norm, head⟩
+
+end Llama
+
+end Leeai

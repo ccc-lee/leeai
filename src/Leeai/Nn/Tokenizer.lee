@@ -1,0 +1,122 @@
+/-! Byte-level BPE tokenizers in Hugging Face's `tokenizer.json` format (GPT-2 style, as used by SmolLM2):
+the GPT-2 pre-tokenizer (words with their leading space, punctuation runs, whitespace; digits one by
+one), the byte-to-character table, BPE merges by rank, and decoding back to UTF-8. Added special tokens
+are not matched inside text. -/
+import Std.HashMap
+import Std.Json
+import Std.Utf8
+
+namespace Leeai
+
+structure Tokenizer where
+  vocab : HashMap String Nat
+  tokens : Array String
+  ranks : HashMap String Nat
+
+namespace Tokenizer
+
+/-- GPT-2's `bytes_to_unicode`: printable bytes stand for themselves, the others for `256 + k`. -/
+def byteChar (b : Nat) : Char :=
+  if (33 ≤ b && b ≤ 126) || (161 ≤ b && b ≤ 172) || (174 ≤ b && b ≤ 255) then Char.ofNat b
+  else
+    let k := (List.range b).foldl (fun n c =>
+      if (33 ≤ c && c ≤ 126) || (161 ≤ c && c ≤ 172) || (174 ≤ c && c ≤ 255) then n else n + 1) 0
+    Char.ofNat (256 + k)
+
+/-- The byte a character of a token stands for. -/
+def charByte (c : Char) : Nat :=
+  let v := c.toNat
+  if v < 256 then v else
+  ((List.range 256).find? (fun b => (byteChar b).toNat == v)).getD 0
+
+def isLetter (c : Char) : Bool := c.isAlpha || (c.toNat ≥ 128 && !c.isWhitespace)
+
+def isOther (c : Char) : Bool := !c.isWhitespace && !isLetter c && !c.isDigit
+
+/-- The longest prefix of `cs` (from `i`) whose characters satisfy `p`: its end. -/
+def runEnd (cs : Array Char) (i : Nat) (p : Char → Bool) : Nat := Id.run do
+  let mut j := i
+  for _ in List.range (cs.size - i) do
+    if j < cs.size && p (cs.getD (j) default) then j := j + 1
+  return j
+
+/-- GPT-2's pre-tokenization with digits split one by one. -/
+def pretokenize (s : String) : Array String := Id.run do
+  let cs := s.data.toArray
+  let mut out : Array String := Array.empty
+  let mut i := 0
+  for _ in List.range (cs.size) do
+    if i < cs.size then
+      let c := (cs.getD (i) default)
+      let nx := if i + 1 < cs.size then (cs.getD (i + 1) default) else ' '
+      if c.isDigit then
+        out := out.push (String.singleton c)
+        i := i + 1
+      else if c == '\'' && (nx == 's' || nx == 't' || nx == 'm' || nx == 'd') then
+        out := out.push (String.mk [c, nx])
+        i := i + 2
+      else if isLetter c || (c == ' ' && isLetter nx) then
+        let st := if c == ' ' then i + 1 else i
+        let e := runEnd cs st isLetter
+        out := out.push (String.mk (cs.extract i e).toList)
+        i := e
+      else if isOther c || (c == ' ' && isOther nx) then
+        let st := if c == ' ' then i + 1 else i
+        let e := runEnd cs st isOther
+        out := out.push (String.mk (cs.extract i e).toList)
+        i := e
+      else
+        -- whitespace: leave one space for a following word or punctuation
+        let e := runEnd cs i Char.isWhitespace
+        let e' := if e < cs.size && e > i + 1 && (cs.getD (e - 1) default) == ' ' && !((cs.getD (e) default).isDigit) then e - 1 else e
+        out := out.push (String.mk (cs.extract i e').toList)
+        i := e'
+  return out
+
+/-- One pre-token as BPE symbols (characters standing for its UTF-8 bytes), merged by rank. -/
+def bpe (t : Tokenizer) (word : String) : Array String := Id.run do
+  let mut syms : Array String := (Utf8.encode word).map (fun b => String.singleton (byteChar b.toNat))
+  for _ in List.range (syms.size) do
+    if syms.size ≥ 2 then
+      let mut best := 0
+      let mut bestRank := 1000000000
+      for k in List.range (syms.size - 1) do
+        let r := t.ranks.getD ((syms.getD (k) default) ++ " " ++ (syms.getD (k + 1) default)) 1000000000
+        if r < bestRank then
+          best := k
+          bestRank := r
+      if bestRank < 1000000000 then
+        syms := (syms.extract 0 best).push ((syms.getD (best) default) ++ (syms.getD (best + 1) default)) ++ syms.extract (best + 2) syms.size
+  return syms
+
+def encode (t : Tokenizer) (s : String) : Array Nat :=
+  (pretokenize s).foldl (fun acc w => acc ++ (t.bpe w).map (fun sym => t.vocab.getD sym 0)) Array.empty
+
+def decode (t : Tokenizer) (ids : Array Nat) : String :=
+  let bytes := ids.foldl (fun acc i => acc ++ ((t.tokens.getD i "").data.toArray.map (fun c => UInt8.ofNat (charByte c)))) Array.empty
+  Utf8.decodeLossy bytes
+
+/-- Read a `tokenizer.json` (a BPE model with string merges `"a b"`). -/
+def load (path : String) : IO Tokenizer := do
+  let raw ← IO.FS.readFile path
+  let txt ← match raw with
+    | .ok t => pure t
+    | .error e => do
+      IO.eprintln (toString e)
+      pure "{}"
+  let j := (Json.parse txt).toOption.getD Json.null
+  let model := (j.get? "model").getD Json.null
+  let vs := ((model.get? "vocab").bind Json.getObj?).getD []
+  let vocab := vs.foldl (fun (m : HashMap String Nat) (p : String × Json) => m.insert p.1 (p.2.getNat?.getD 0)) HashMap.empty
+  let tokens := vs.foldl (fun (a : Array String) (p : String × Json) =>
+    let i := p.2.getNat?.getD 0
+    let a' := if a.size ≤ i then a ++ Array.mkArray (i + 1 - a.size) "" else a
+    a'.set! i p.1) Array.empty
+  let ms := ((model.get? "merges").bind Json.getArr?).getD []
+  let ranks := (ms.foldl (fun (acc : HashMap String Nat × Nat) (m : Json) =>
+    (acc.1.insert (m.getStr?.getD "") acc.2, acc.2 + 1)) (HashMap.empty, 0)).1
+  return ⟨vocab, tokens, ranks⟩
+
+end Tokenizer
+
+end Leeai

@@ -1,0 +1,27 @@
+-- needs: data/smollm2-135m (scripts/get-smollm2.sh)
+-- leeai: slow (11 minutes, 2.5 GB: run with ./test.sh --all)
+-- A small LLM: SmolLM2-135M (Llama architecture, 30 layers, grouped-query attention, BF16 weights) loaded
+-- from its Hugging Face files; the prompt tokens and 8 greedily decoded tokens must equal those of
+-- transformers 4.57 (float32), computed once by build/smol_ref.py-style code and written below.
+import Leeai
+open Leeai
+
+def cases : List (String × Array Nat × Array Nat) :=
+  [("The capital of France is", #[504, 3575, 282, 4649, 314], #[260, 3575, 282, 260, 1798, 30, 198, 198]),
+   ("Gravity is the force that", #[22007, 6463, 314, 260, 3075, 338], #[6650, 260, 2591, 284, 260, 8872, 1592, 30])]
+
+def main : IO Unit := do
+  let tok ← Tokenizer.load "data/smollm2-135m/tokenizer.json"
+  let t0 ← IO.monoMsNow
+  let m ← Llama.Model.load "data/smollm2-135m"
+  let t1 ← IO.monoMsNow
+  IO.eprintln s!"loaded {m.cfg.layers} layers, width {m.cfg.dim}, vocabulary {m.cfg.vocab} in {t1 - t0} ms"
+  for (p, ids, want) in cases do
+    let enc := tok.encode p
+    let s0 ← IO.monoMsNow
+    let out := m.greedy enc 8 0
+    let s1 ← IO.monoMsNow
+    IO.eprintln s!"{p} →{tok.decode out} ({s1 - s0} ms)"
+    IO.println s!"{p}: prompt tokens match {enc == ids}, generated tokens match {out == want}"
+-- expect: The capital of France is: prompt tokens match true, generated tokens match true
+-- expect: Gravity is the force that: prompt tokens match true, generated tokens match true

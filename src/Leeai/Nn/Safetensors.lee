@@ -109,6 +109,34 @@ def Safetensors.decode (b : Array UInt8) : Except String (List STensor) := do
 def Safetensors.readFile (path : String) : IO (List STensor) := do
   IO.ofExcept (Safetensors.decode (← readBytes path))
 
+/-- One entry of a safetensors header: name, dtype, shape and the byte offset of its data in the file. -/
+structure SEntry where
+  name : String
+  dtype : String
+  shape : Shape
+  start : Nat
+
+instance : Inhabited SEntry := ⟨⟨"", "F32", [], 0⟩⟩
+
+/-- The header of a safetensors file, without reading the data (for files too large to read whole). -/
+def Safetensors.index (path : String) : IO (List SEntry) := do
+  let n := leNat (← readBytesAt path 0 8) 0 8
+  let hb ← readBytesAt path 8 n
+  let j ← IO.ofExcept (Json.parse (bytesToString hb 0 n))
+  let kvs := j.getObj?.getD []
+  return (kvs.filter (fun (p : String × Json) => p.1 != "__metadata__")).map (fun (p : String × Json) =>
+    let e := p.2
+    let dtype := ((e.get? "dtype").bind Json.getStr?).getD ""
+    let shape := (((e.get? "shape").bind Json.getArr?).getD []).map (fun d => d.getNat?.getD 0)
+    let offs := (((e.get? "data_offsets").bind Json.getArr?).getD []).map (fun d => d.getNat?.getD 0)
+    ({ name := p.1, dtype := dtype, shape := shape, start := 8 + n + offs.getD 0 0 } : SEntry))
+
+/-- The values of one entry, read from its byte range only. -/
+def Safetensors.readEntry (path : String) (e : SEntry) : IO (Array Float) := do
+  let count := Shape.numel e.shape
+  let b ← readBytesAt path e.start (count * dtypeSize e.dtype)
+  return (Array.range count).map (fun k => decodeAt b e.dtype 0 k)
+
 /-- The bytes of a safetensors file holding `ts` (each `(name, shape,
 data)`), in `dtype` `"F32"` or `"F64"`. -/
 def Safetensors.encode (dtype : String) (ts : List (String × Shape × Array Float)) : Array UInt8 :=
