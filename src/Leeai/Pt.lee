@@ -1,0 +1,313 @@
+/-! PyTorch `.pt` files (`torch.save` / `torch.load` of a state dict).
+
+A `.pt` file is a zip archive (`Std.Zip`, stored entries) holding
+`archive/data.pkl` (a pickle, protocol 2, of a dict from names to tensors),
+`archive/data/<key>` (each tensor's storage, little-endian),
+`archive/byteorder` and `archive/version`. A tensor is pickled as a call
+of `torch._utils._rebuild_tensor_v2(storage, offset, size, stride, False,
+OrderedDict())` whose storage is a persistent id `("storage", <type>,
+key, "cpu", numel)`.
+
+`Pt.encode`/`Pt.writeFile` write F32 (`FloatStorage`) or F64
+(`DoubleStorage`); `Pt.decode`/`Pt.readFile` read float, double, half and
+bfloat16 storages with any offset and strides. -/
+import Std.Zip
+import Leeai.Safetensors
+
+namespace Leeai
+
+namespace Pickle
+
+/-! ## Writing -/
+
+def op (c : Char) : List UInt8 := [UInt8.ofNat c.val]
+
+/-- The UTF-8 bytes of a string. -/
+def utf8 (s : String) : List UInt8 := Utf8.encodeList s.data
+
+def str (s : String) : List UInt8 := let b := utf8 s; op 'X' ++ leBytes b.length 4 ++ b
+def int (n : Nat) : List UInt8 := op 'J' ++ leBytes n 4
+def global (m n : String) : List UInt8 := op 'c' ++ utf8 m ++ [10] ++ utf8 n ++ [10]
+def tuple (xs : List (List UInt8)) : List UInt8 := op '(' ++ xs.foldr (· ++ ·) [] ++ op 't'
+
+/-- The storage type of a dtype. -/
+def storageName (dtype : String) : String := if dtype == "F64" then "DoubleStorage" else "FloatStorage"
+
+/-- One tensor: a contiguous view of storage `key`. -/
+def tensor (key dtype : String) (s : Shape) : List UInt8 :=
+  let pid := tuple [str "storage", global "torch" (storageName dtype), str key, str "cpu", int s.numel]
+  global "torch._utils" "_rebuild_tensor_v2" ++
+    tuple [pid ++ op 'Q', int 0, tuple (s.map int), tuple ((Shape.strides s).map int), [0x89],
+      global "collections" "OrderedDict" ++ op ')' ++ op 'R'] ++ op 'R'
+
+/-- A dict from the names to tensors stored as `"0"`, `"1"`, …. -/
+def stateDict (dtype : String) (ts : List (String × Shape)) : List UInt8 :=
+  let items := (ts.enum.map (fun (p : Nat × String × Shape) => str p.2.1 ++ tensor (toString p.1) dtype p.2.2)).foldr (· ++ ·) []
+  [0x80, 2] ++ op '}' ++ op '(' ++ items ++ op 'u' ++ op '.'
+
+/-! ## Reading: a small pickle machine -/
+
+/-- The values a state dict needs. -/
+inductive PV where
+  | none
+  | bool (b : Bool)
+  | int (n : Int)
+  | float (x : Float)
+  | str (s : String)
+  | tuple (xs : List PV)
+  | list (xs : List PV)
+  | dict (kvs : List (PV × PV))
+  | global (m n : String)
+  | pid (x : PV)
+  /-- `storage` key, dtype, offset, size, stride. -/
+  | tensor (key dtype : String) (offset : Nat) (size stride : List Nat)
+  | mark
+  | other (what : String)
+
+instance : Inhabited PV := ⟨.none⟩
+
+def PV.nat : PV → Nat
+  | .int n => n.toNat
+  | _ => 0
+
+def PV.items : PV → List PV
+  | .tuple xs => xs
+  | .list xs => xs
+  | _ => []
+
+def PV.string : PV → String
+  | .str s => s
+  | _ => ""
+
+/-- The dtype of a storage type. -/
+def dtypeOf (name : String) : String :=
+  if name == "FloatStorage" then "F32" else if name == "DoubleStorage" then "F64"
+  else if name == "HalfStorage" then "F16" else if name == "BFloat16Storage" then "BF16" else name
+
+/-- `f(args)` for the callables a state dict uses. -/
+def reduce (f args : PV) : PV :=
+  match f with
+  | .global "torch._utils" "_rebuild_tensor_v2" =>
+    match args.items with
+    | .pid p :: off :: size :: stride :: _ =>
+      match p.items with
+      | _ :: .global _ ty :: key :: _ => .tensor key.string (dtypeOf ty) off.nat (size.items.map PV.nat) (stride.items.map PV.nat)
+      | _ => .other "storage"
+    | _ => .other "tensor"
+  | .global "torch._utils" "_rebuild_parameter" => args.items.headD .none
+  | .global "collections" "OrderedDict" => .dict []
+  | .global m n => .other (m ++ "." ++ n)
+  | _ => .other "call"
+
+def popMarkGo : List PV → List PV → List PV × List PV
+  | acc, [] => (acc, [])
+  | acc, .mark :: rest => (acc, rest)
+  | acc, x :: rest => popMarkGo (x :: acc) rest
+
+/-- The values above the topmost mark, and the stack below it. -/
+def popMark (st : List PV) : List PV × List PV := popMarkGo [] st
+
+/-- Pairs of a flat list. -/
+def pairs : List PV → List (PV × PV)
+  | a :: b :: rest => (a, b) :: pairs rest
+  | _ => []
+
+def addItems (d : PV) (kvs : List (PV × PV)) : PV :=
+  match d with
+  | .dict old => .dict (old ++ kvs)
+  | x => x
+
+def addList (l : PV) (xs : List PV) : PV :=
+  match l with
+  | .list old => .list (old ++ xs)
+  | x => x
+
+/-- The position of the next newline. -/
+def lineEnd (b : Array UInt8) : Nat → Nat → Nat
+  | j, 0 => j
+  | j, f + 1 => if j ≥ b.size || b.getD j 10 == 10 then j else lineEnd b (j + 1) f
+
+/-- The bytes up to the next newline (a GLOBAL argument) and the position after it. -/
+def line (b : Array UInt8) (i : Nat) : String × Nat :=
+  let j := lineEnd b i b.size
+  (bytesToString b i j, j + 1)
+
+def signedLE (b : Array UInt8) (i k : Nat) : Int :=
+  let v := leNat b i k
+  if k > 0 && v ≥ 2 ^ (8 * k - 1) then (v : Int) - (2 ^ (8 * k) : Nat) else v
+
+def beNat8 (b : Array UInt8) (i : Nat) : Nat :=
+  (List.range 8).foldl (fun acc j => acc * 256 + (b.getD (i + j) 0).toNat) 0
+
+/-- Run the pickle `b` from position `i`. -/
+def run (b : Array UInt8) : Nat → Nat → List PV → Array PV → Except String PV
+  | 0, _, _, _ => .error "pickle: too long"
+  | fuel + 1, i, st, memo =>
+    let next := fun (j : Nat) (st' : List PV) => run b fuel j st' memo
+    let put := fun (j k : Nat) =>
+      let grown := memo ++ Array.mkArray (k + 1 - Nat.min (k + 1) memo.size) PV.none
+      let memo' := grown.set! k (st.headD .none)
+      run b fuel j st memo'
+    if i ≥ b.size then .error "pickle: no STOP" else
+    let c := (b.getD i 0).toNat
+    if c == 0x2e then .ok (st.headD .none)                                     -- STOP
+    else if c == 0x80 then next (i + 2) st                                   -- PROTO
+    else if c == 0x95 then next (i + 9) st                                   -- FRAME
+    else if c == 0x7d then next (i + 1) (.dict [] :: st)                      -- EMPTY_DICT
+    else if c == 0x5d then next (i + 1) (.list [] :: st)                      -- EMPTY_LIST
+    else if c == 0x29 then next (i + 1) (.tuple [] :: st)                     -- EMPTY_TUPLE
+    else if c == 0x28 then next (i + 1) (.mark :: st)                         -- MARK
+    else if c == 0x4e then next (i + 1) (.none :: st)                         -- NONE
+    else if c == 0x88 then next (i + 1) (.bool true :: st)                    -- NEWTRUE
+    else if c == 0x89 then next (i + 1) (.bool false :: st)                   -- NEWFALSE
+    else if c == 0x4b then next (i + 2) (.int (leNat b (i + 1) 1) :: st)       -- BININT1
+    else if c == 0x4d then next (i + 3) (.int (leNat b (i + 1) 2) :: st)       -- BININT2
+    else if c == 0x4a then next (i + 5) (.int (signedLE b (i + 1) 4) :: st)    -- BININT
+    else if c == 0x8a then                                                   -- LONG1
+      let n := leNat b (i + 1) 1
+      next (i + 2 + n) (.int (signedLE b (i + 2) n) :: st)
+    else if c == 0x47 then next (i + 9) (.float (Float.ofBits (beNat8 b (i + 1))) :: st)  -- BINFLOAT
+    else if c == 0x58 then                                                   -- BINUNICODE
+      let n := leNat b (i + 1) 4
+      next (i + 5 + n) (.str (bytesToString b (i + 5) (i + 5 + n)) :: st)
+    else if c == 0x8c then                                                   -- SHORT_BINUNICODE
+      let n := leNat b (i + 1) 1
+      next (i + 2 + n) (.str (bytesToString b (i + 2) (i + 2 + n)) :: st)
+    else if c == 0x63 then                                                   -- GLOBAL
+      let (m, j) := line b (i + 1)
+      let (n, k) := line b j
+      next k (.global m n :: st)
+    else if c == 0x93 then                                                   -- STACK_GLOBAL
+      match st with
+      | n :: m :: rest => next (i + 1) (.global m.string n.string :: rest)
+      | _ => .error "pickle: STACK_GLOBAL"
+    else if c == 0x71 then put (i + 2) (leNat b (i + 1) 1)                    -- BINPUT
+    else if c == 0x72 then put (i + 5) (leNat b (i + 1) 4)                    -- LONG_BINPUT
+    else if c == 0x94 then put (i + 1) memo.size                             -- MEMOIZE
+    else if c == 0x68 then next (i + 2) (memo.getD (leNat b (i + 1) 1) .none :: st)  -- BINGET
+    else if c == 0x6a then next (i + 5) (memo.getD (leNat b (i + 1) 4) .none :: st)  -- LONG_BINGET
+    else if c == 0x74 then                                                   -- TUPLE
+      let (xs, rest) := popMark st
+      next (i + 1) (.tuple xs :: rest)
+    else if c == 0x85 then                                                   -- TUPLE1
+      match st with
+      | a :: rest => next (i + 1) (.tuple [a] :: rest)
+      | _ => .error "pickle: TUPLE1"
+    else if c == 0x86 then                                                   -- TUPLE2
+      match st with
+      | b2 :: a :: rest => next (i + 1) (.tuple [a, b2] :: rest)
+      | _ => .error "pickle: TUPLE2"
+    else if c == 0x87 then                                                   -- TUPLE3
+      match st with
+      | c3 :: b2 :: a :: rest => next (i + 1) (.tuple [a, b2, c3] :: rest)
+      | _ => .error "pickle: TUPLE3"
+    else if c == 0x51 then                                                   -- BINPERSID
+      match st with
+      | p :: rest => next (i + 1) (.pid p :: rest)
+      | _ => .error "pickle: BINPERSID"
+    else if c == 0x52 then                                                   -- REDUCE
+      match st with
+      | args :: f :: rest => next (i + 1) (reduce f args :: rest)
+      | _ => .error "pickle: REDUCE"
+    else if c == 0x62 then                                                   -- BUILD (state ignored)
+      match st with
+      | _ :: rest => next (i + 1) rest
+      | _ => .error "pickle: BUILD"
+    else if c == 0x73 then                                                   -- SETITEM
+      match st with
+      | v :: k :: d :: rest => next (i + 1) (addItems d [(k, v)] :: rest)
+      | _ => .error "pickle: SETITEM"
+    else if c == 0x75 then                                                   -- SETITEMS
+      let (xs, rest) := popMark st
+      match rest with
+      | d :: rest' => next (i + 1) (addItems d (pairs xs) :: rest')
+      | _ => .error "pickle: SETITEMS"
+    else if c == 0x61 then                                                   -- APPEND
+      match st with
+      | v :: l :: rest => next (i + 1) (addList l [v] :: rest)
+      | _ => .error "pickle: APPEND"
+    else if c == 0x65 then                                                   -- APPENDS
+      let (xs, rest) := popMark st
+      match rest with
+      | l :: rest' => next (i + 1) (addList l xs :: rest')
+      | _ => .error "pickle: APPENDS"
+    else .error s!"pickle: unsupported opcode {c} at {i}"
+
+/-- The value of a whole pickle. -/
+def load (b : Array UInt8) : Except String PV := run b (b.size + 1) 0 [] Array.empty
+
+end Pickle
+
+open Pickle in
+/-- A `.pt` archive of the named tensors (dtype `F32` or `F64`). -/
+def Pt.encode (dtype : String) (ts : List (String × Shape × Array Float)) : Array UInt8 :=
+  let pkl := stateDict dtype (ts.map (fun t => (t.1, t.2.1)))
+  let storages := ts.enum.map (fun (p : Nat × String × Shape × Array Float) =>
+    (s!"archive/data/{p.1}", (p.2.2.2.toList.foldr (fun x a =>
+      (if dtype == "F64" then leBytes x.toBits 8 else leBytes (floatToF32 x) 4) ++ a) []).toArray))
+  Zip.writeLevel 0 ([("archive/data.pkl", pkl.toArray), ("archive/byteorder", (utf8 "little").toArray)] ++
+    storages ++ [("archive/version", (utf8 "3\n").toArray)])
+
+def Pt.writeFile (path : String) (dtype : String) (ts : List (String × Shape × Array Float)) : IO Unit :=
+  writeBytes path (Pt.encode dtype ts)
+
+open Pickle in
+/-- The tensors of a `.pt` state dict, in order. -/
+def Pt.decode (b : Array UInt8) : Except String (List STensor) := do
+  let entries ← match Zip.read b with
+    | some es => Except.ok es
+    | none => Except.error "not a zip archive (or a compressed or damaged one)"
+  let pklEntry ← match entries.find? (fun e => e.name.endsWith "data.pkl") with
+    | some e => Except.ok e
+    | none => Except.error "no data.pkl"
+  let prefix := (pklEntry.name.dropRight "data.pkl".length)
+  let v ← Pickle.load pklEntry.data
+  let kvs ← match v with
+    | .dict kvs => Except.ok kvs
+    | _ => Except.error "data.pkl is not a dict"
+  kvs.mapM (fun (kv : PV × PV) => (
+    match kv.2 with
+    | .tensor key dtype off size stride => do
+      let raw ← match entries.find? (fun e => e.name == prefix ++ "data/" ++ key) with
+        | some e => Except.ok e.data
+        | none => Except.error s!"storage {key} missing"
+      if !(dtype == "F32" || dtype == "F64" || dtype == "F16" || dtype == "BF16") then
+        (Except.error s!"{kv.1.string}: unsupported storage {dtype}" : Except String Unit)
+      let data := (Array.range (Shape.numel size)).map (fun k =>
+        let idx := Shape.unflatten size k
+        let pos := (idx.zip stride).foldl (fun acc (p : Nat × Nat) => acc + p.1 * p.2) off
+        decodeAt raw dtype 0 pos)
+      return (⟨kv.1.string, dtype, size, data⟩ : STensor)
+    | _ => Except.error s!"{kv.1.string} is not a tensor" : Except String STensor))
+
+def Pt.readFile (path : String) : IO (List STensor) := do
+  let b ← readBytes path
+  match Pt.decode b with
+  | .ok ts => return ts
+  | .error e =>
+    die s!"{path}: {e}"
+    return []
+
+/-- Save the parameters as a state dict named `names` (`p0`, `p1`, … past its end). -/
+def Store.savePtNamed (st : Store) (path : String) (dtype : String) (names : List String) : IO Unit :=
+  Pt.writeFile path dtype ((List.range st.size).map (fun k =>
+    (names.getD k s!"p{k}", st.shapes.getD k [], st.vals.getD k Array.empty)))
+
+def Store.savePt (st : Store) (path : String) (dtype : String) : IO Unit := st.savePtNamed path dtype []
+
+/-- Load the parameters named `names` (`p0`, `p1`, … past its end) from a state dict. -/
+def Store.loadPtNamed (st : Store) (path : String) (names : List String) : IO Store := do
+  let ts ← Pt.readFile path
+  let mut vals := st.vals
+  for k in List.range st.size do
+    let nm := names.getD k s!"p{k}"
+    match ts.find? (fun t => t.name == nm) with
+    | some t =>
+      if t.shape == st.shapes.getD k [] then vals := vals.set! k t.data
+      else die s!"{nm}: shape {Shape.toString t.shape}, expected {Shape.toString (st.shapes.getD k [])}"
+    | none => die s!"{nm} missing from {path}"
+  return { st with vals := vals }
+
+def Store.loadPt (st : Store) (path : String) : IO Store := st.loadPtNamed path []
+
+end Leeai

@@ -14,3 +14,4 @@ repository，先以 workaround 處理，Lee 改好後再移除。
 | 7 | 發佈版 1.3.0 沒有 `IO.FS.readBinFile`／`writeBinFile`（Lee 的 main 已有）；需要發佈含二進位檔 I/O 的版本，最好有不裝箱的 `ByteArray`（讀 500 MB 的 GPT-2 權重時，`Array UInt8` 每個位元組佔 8 bytes） | `Leeai.readBytesAt`／`writeBytes` 經 `xxd` 轉十六進位文字，只讀需要的區段 | 待 Lee |
 | 8 | `s!` 插值：`{…}` 裡不能有字串字面值（`{f ["a"]}`）；某些插值之後 `\{` 報 unknown escape；`let f (x : T) : R := …` 區域函數不能寫 | 輔助定義、`{lb}`、`let f := fun (x : T) => …` | 待 Lee |
 | 9 | 字串串接很慢：`", ".intercalate` 串 150 萬個短字串要 372 秒（每次 `++` 都複製整個字串，成為平方時間）；`String.mk` 一個字元串列則是線性的。希望 `intercalate`／`String.join` 是線性時間，或有 `String` builder | `Leeai.Mlir.joinA` 先串字元串列再 `String.mk`（0.5 秒） | 待 Lee |
+| 10 | `Std.Zip`：寫入不壓縮的項目時，可選擇讓每個檔案的資料對齊 64 位元組（像 `torch.save` 那樣用本地檔頭的 extra 欄位補齊），例如 `Zip.writeAligned 64 files`；`torch.load(mmap=True)` 需要對齊（一般的 `torch.load` 不需要） | `Pt.encode` 用 `Zip.writeLevel 0`（不對齊）；已通知 Lee session（2026-12-25） | 待 Lee |

@@ -1,0 +1,31 @@
+-- PyTorch .pt state dicts: a file written by torch.save is read (float, double, half, bfloat16, a scalar,
+-- a strided view), and a store saved as .pt reads back unchanged.
+import Leeai
+open Leeai
+
+def showT (t : STensor) : String :=
+  t.name ++ " " ++ t.dtype ++ " " ++ Shape.toString t.shape ++ " [" ++ ", ".intercalate (t.data.toList.map (fmt · 4)) ++ "]"
+
+def twoParams : Init (P [2, 3] × P [4]) := do
+  let a ← paramNormal [2, 3] 1.0
+  let b ← paramNormal [4] 1.0
+  return (a, b)
+
+def main : IO Unit := do
+  let ts ← Pt.readFile "tests/data/torch.pt"
+  for t in ts do IO.println (showT t)
+  let (_, st) := (twoParams).run 5
+  st.savePt "build/test.pt" "F64"
+  let st2 ← st.loadPt "build/test.pt"
+  IO.println s!"F64 round trip exact: {(st.vals.zip st2.vals).all (fun (p : Array Float × Array Float) => (p.1.zip p.2).all (fun (q : Float × Float) => q.1.toBits == q.2.toBits))}"
+  st.savePtNamed "build/test32.pt" "F32" ["layer.weight", "layer.bias"]
+  let ts32 ← Pt.readFile "build/test32.pt"
+  IO.println s!"F32 names {ts32.map (·.name)}, within 1e-6: {(st.vals.zip (ts32.toArray.map (·.data))).all (fun (p : Array Float × Array Float) => (p.1.zip p.2).all (fun (q : Float × Float) => Float.lt (Float.abs (q.1 - q.2)) 1e-6))}"
+-- expect: fc.weight F32 [2, 3] [0.5000, -1.2500, 2.0000, 3.0000, 0.1000, -0.2000]
+-- expect: fc.bias F64 [2] [1.0000, -2.0000]
+-- expect: half F16 [3] [0.5000, -3.0000, 1024.0000]
+-- expect: bf16 BF16 [2] [1.5000, -0.2500]
+-- expect: scalar F32 [] [7.0000]
+-- expect: view F32 [2, 3] [0.2500, 1.2500, 2.2500, 0.5000, 1.5000, 2.5000]
+-- expect: F64 round trip exact: true
+-- expect: F32 names [layer.weight, layer.bias], within 1e-6: true

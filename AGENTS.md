@@ -16,7 +16,9 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   parameter k is node k: `p.v`), `Init` monad for building models, `Linear`, `Conv2d`, `LeNet`, `mseLoss`, `crossEntropy`,
   `lossAndGrad`, `forwardWith`; `Optim.lee`: SGD/Adam/AdamW, `Schedule`, `clipGradNorm`.
 - `Data.lee`: `readBytesAt`/`writeBytes` (through `xxd`: Lee 1.3.0 has no binary I/O), IDX/MNIST `Dataset`,
-  batches; `Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`. MNIST:
+  batches; `Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`;
+  `Pt.lee`: PyTorch `.pt` state dicts (zip through `Std.Zip` — never write zip code in leeai, ask Lee — and a small
+  pickle writer/reader), `Store.savePt`/`loadPt` (`…Named` with state-dict names); `tests/data/torch.pt` is from torch. MNIST:
   `scripts/get-mnist.sh` → `data/mnist` (gitignored); examples using it start with `-- needs: data/mnist`.
 - `Mlir.lee`: `Mlir.emit tp outs` (a tape → `@graph` in linalg/tensor/arith/math + `@main` with the values as
   `dense` constants, printing results as i64 bits), `Mlir.run`/`maxDiff` (mlir-opt + mlir-runner from

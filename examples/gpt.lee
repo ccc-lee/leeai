@@ -1,7 +1,8 @@
 -- A character-level GPT (embedding + learned positions, one causal self-attention head, a ReLU feed-forward
 -- block, both residual) on a 147-line Chinese corpus: next-character prediction, trained through MLIR (Adam
--- 0.01, 20 epochs of one line per step); the weights are saved as safetensors, reloaded bit for bit, and the
--- reloaded model generates text from a few prompts.
+-- 0.01, 20 epochs of one line per step); the weights are saved as a PyTorch .pt state dict, reloaded bit for bit,
+-- and the
+-- reloaded model generates text from a few prompts (torch.load reads build/gpt.pt).
 import Leeai
 open Leeai
 
@@ -119,6 +120,11 @@ def generate {v d ctx : Nat} (m : Gpt v d ctx) (st : Store) (prompt : Array Nat)
     ids := ids.push tok
   return ids
 
+/-- The parameters' names in the saved state dict (in `Gpt.init`'s order). -/
+def names : List String :=
+  ["tok_emb.weight", "pos_emb.weight", "attn.q.weight", "attn.k.weight", "attn.v.weight", "attn.out.weight",
+   "ffn.fc1.weight", "ffn.fc1.bias", "ffn.fc2.weight", "ffn.fc2.bias", "head.weight", "head.bias"]
+
 def prompts : List String := ["小貓", "我", "天上", "今天", "小鳥"]
 
 def main : IO Unit := do
@@ -147,8 +153,8 @@ def main : IO Unit := do
   let n := lines.length
   let avg := fun (e : Nat) => (ls.extract (e * n) (e * n + n)).foldl (· + ·) 0.0 / n.toFloat
   IO.eprintln s!"epoch losses {(List.range epochs).map (fun e => fmt (avg e) 3)}"
-  st.save "build/gpt.safetensors" "F64"
-  let st2 ← st.load "build/gpt.safetensors"
+  st.savePtNamed "build/gpt.pt" "F64" names
+  let st2 ← st.loadPtNamed "build/gpt.pt" names
   let same := st2.vals.size == st.vals.size &&
     (st.vals.zip st2.vals).all (fun (p : Array Float × Array Float) =>
       p.1.size == p.2.size && (p.1.zip p.2).all (fun (q : Float × Float) => q.1.toBits == q.2.toBits))
