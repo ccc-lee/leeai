@@ -6,15 +6,20 @@
 # An example marked `-- leeai: slow` runs only with --all; one marked `-- needs: DIR` is skipped when DIR
 # is missing (data/ is downloaded by scripts/, not committed).
 # LEE: the lee executable (default: lee on PATH, Lee 1.4.4 or newer).
+# Memory (8 GB machine): every step runs under scripts/memcap.sh, which kills it when it and its children
+# use more than LEEAI_MEM_MB megabytes (default 3000); `lee test` runs LEEAI_JOBS files at a time (default 2).
 set -e
 cd "$(dirname "$0")"
 LEE="${LEE:-lee}"
 case "$LEE" in /*) ;; */*) LEE="$(cd "$(dirname "$LEE")" && pwd)/$(basename "$LEE")";; esac
 export LEE
+MEM="${LEEAI_MEM_MB:-3000}"
+JOBS="${LEEAI_JOBS:-2}"
+cap() { scripts/memcap.sh "$MEM" "$@"; }
 all=0; [ "$1" = "--all" ] && { all=1; shift; }
 echo "using $("$LEE" --version)"
-"$LEE" check
-"$LEE" test "$@"
+cap "$LEE" check
+cap "$LEE" test -j "$JOBS" "$@"
 fail=0
 mkdir -p build/test
 for f in examples/*.lee; do
@@ -25,8 +30,8 @@ for f in examples/*.lee; do
   need=$(sed -n 's/^-- needs: \([^ ]*\).*/\1/p' "$f")
   if [ -n "$need" ] && [ ! -e "$need" ]; then echo "example $n skipped (needs $need)"; continue; fi
   grep '^-- expect: ' "$f" | sed 's/^-- expect: //' > "build/test/$n.want"
-  if "$LEE" build -o "build/test/$n" "$f" > "build/test/$n.out" 2>&1 &&
-     "build/test/$n" > "build/test/$n.out" 2> "build/test/$n.err" && diff "build/test/$n.want" "build/test/$n.out" > /dev/null; then
+  if cap "$LEE" build -o "build/test/$n" "$f" > "build/test/$n.out" 2>&1 &&
+     cap "build/test/$n" > "build/test/$n.out" 2> "build/test/$n.err" && diff "build/test/$n.want" "build/test/$n.out" > /dev/null; then
     echo "example $n ok"
   else
     echo "example $n FAILED"; diff "build/test/$n.want" "build/test/$n.out" | head -10; fail=1
