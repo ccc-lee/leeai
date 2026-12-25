@@ -60,7 +60,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.3 | 張量 IR `Leeai.Ir` 與直譯器；反向模式自動微分 `Leeai.Autograd`（tape、`grad`）；以中央差分檢查每個運算的梯度（`tests/grad.lee`：35 個運算與一個共用節點的兩層網路） | ✅ |
 | v0.4 | 前向模式（對偶張量）；以型別類別抽象張量運算，同一個 Lee 函數可求值、前向、反向微分；前向與反向結果相同（`Op.jvp`、`Leeai.Ops`、`tests/forward.lee`） | ✅ |
 | v0.5 | 神經網路基礎 `Leeai.Nn`：Linear、激活（ReLU、GELU、SiLU、tanh、sigmoid）、損失（MSE、softmax cross-entropy）、最佳化器（SGD momentum、Adam／AdamW、學習率排程、梯度裁剪）；MLP 學會 XOR 與三類螺旋（`Leeai.Nn`、`Leeai.Optim`、`tests/optim.lee`、`examples/xor.lee`、`spiral.lee`）；GELU／SiLU 等激活在 v0.3 已是 IR 的逐項運算 | ✅ |
-| v0.6 | 證明 I：IR 的 VJP 規則在 `Int` 上等於 `Std.AD.deriv`（`grad_spec` 的對應）；矩陣乘法的 VJP 對應 `Std.TensorAD.back` | ⬜ |
+| v0.6 | 證明 I（`Leeai.Proofs`）：`Ir.Op.vjp` 的規則（add、mul、neg）改寫在 `Int` 上，以它們組成的反向傳播 `backIr` 證明等於 `Std.AD.deriv`（`backIr_spec`、`gradIr_spec`），因而等於 Lee 的 `AD.grad` 與前向模式（`gradIr_eq_grad`）；矩陣乘法的規則（`ā = c̄ bᵀ`、`b̄ = aᵀ c̄`）即 `Leeai.Exact.TensorAD.back`，其梯度在 `tests/exact_tensor_ad.lee` 與中央差分相同（矩陣版的定理未做） | ✅ |
 | v0.7 | C／CPU 後端：熱點（matmul、conv、逐項）改由 C 核心執行，結果與 Lee 直譯器相同（浮點容許誤差）；基準測試（等 lee-requests #1–#3；MLIR 先行） | ⏸ |
 | v0.8 | 資料：IDX（MNIST）讀取、資料集與 batch、隨機打亂；safetensors 讀寫（F32／F64／F16／BF16，F32 就近捨入）；`scripts/get-mnist.sh`；`examples/mnist_mlp.lee`（784-64-10，2000 張訓練，測試準確率 85%） | ✅ |
 | v0.9 | MLIR 後端 I（提前，使用者要求；本機已有 Homebrew LLVM 22 的 `mlir-opt`／`mlir-runner`）：IR 的前向圖降到 `linalg`／`tensor`／`arith`／`math`，經 LLVM 跑在 CPU；結果與 Lee 直譯器比對（`Leeai.Mlir`：所有 IR 運算，含 conv／pool（`linalg.conv_2d_nchw_fchw`、`pooling_nchw_*`）與 softmax；輸出以 `arith.bitcast` 印成 64 位元，`tests/mlir.lee` 誤差 < 1e-12） | ✅ |

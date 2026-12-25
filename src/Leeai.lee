@@ -26,3 +26,4 @@ import Leeai.Plot
 import Leeai.Ml
 import Leeai.World
 import Leeai.Exact
+import Leeai.Proofs

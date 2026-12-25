@@ -1,0 +1,10 @@
+-- leeai's reverse-mode rules over Int (`Leeai.Proofs`, proved equal to the symbolic derivative):
+-- d/dx and d/dy of x*y + (-x)*3 at x = 5, y = 7.
+-- expect: 4 5
+import Leeai
+open AD
+
+def e : Expr := .add (.mul (.var 0) (.var 1)) (.mul (.neg (.var 0)) (.const 3))
+def env : Nat → Int := fun i => if i == 0 then 5 else 7
+
+def main : IO Unit := IO.println s!"{Leeai.Proofs.gradIr env e 0} {Leeai.Proofs.gradIr env e 1}"

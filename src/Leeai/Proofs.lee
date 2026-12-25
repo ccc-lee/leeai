@@ -1,0 +1,72 @@
+/-! Proofs I: leeai's reverse-mode rules are correct. `Ir.Op.vjp` works on `Float`, which is opaque to
+proofs, so the rules are restated over `Int` (any commutative ring would do) and checked against Lee's
+`Std.AD`: a reverse pass built from leeai's per-op rules computes the symbolic derivative `AD.deriv`.
+The matrix rules (`ā = c̄ bᵀ`, `b̄ = aᵀ c̄` for `c = a b`) are the ones of `Leeai.Exact.TensorAD.back`,
+whose gradients are checked against central differences in `tests/exact_tensor_ad.lee`. -/
+import Std.AD
+import Std.Int
+
+namespace Leeai.Proofs
+
+open AD
+
+/-! ## The rules of `Ir.Op.vjp`, over `Int` -/
+
+/-- `add`: both arguments get the output adjoint (`[g, g]`). -/
+def vjpAdd (g : Int) : Int × Int := (g, g)
+
+/-- `mul`: `[g * y, g * x]`. -/
+def vjpMul (x y g : Int) : Int × Int := (g * y, g * x)
+
+/-- `neg`: `[-g]`. -/
+def vjpNeg (g : Int) : Int := -g
+
+/-- A reverse pass over `AD.Expr` whose every step is one of leeai's rules: adds `adj * ∂e/∂xⱼ` to `g j`. -/
+def backIr (env : Nat → Int) : Expr → Int → (Nat → Int) → (Nat → Int)
+  | .const _, _, g => g
+  | .var i, adj, g => fun j => if i == j then g j + adj else g j
+  | .add a b, adj, g => backIr env b (vjpAdd adj).2 (backIr env a (vjpAdd adj).1 g)
+  | .mul a b, adj, g =>
+    backIr env b (vjpMul (eval env a) (eval env b) adj).2 (backIr env a (vjpMul (eval env a) (eval env b) adj).1 g)
+  | .neg a, adj, g => backIr env a (vjpNeg adj) g
+
+/-- leeai's rules compute the symbolic derivative. -/
+theorem backIr_spec (env : Nat → Int) :
+    (e : Expr) → (adj : Int) → (g : Nat → Int) → (j : Nat) →
+      backIr env e adj g j = g j + adj * eval env (deriv j e)
+    unfolding backIr eval deriv vjpAdd vjpMul vjpNeg
+  | .const _, adj, g, j => by
+    show g j = g j + adj * 0
+    ring
+  | .var i, adj, g, j => by
+    show (if i == j then g j + adj else g j) = g j + adj * (if i == j then 1 else 0)
+    exact var_deriv i j adj (g j)
+  | .add a b, adj, g, j => by
+    show backIr env b adj (backIr env a adj g) j = g j + adj * (eval env (deriv j a) + eval env (deriv j b))
+    rw [backIr_spec env b, backIr_spec env a]
+    ring
+  | .mul a b, adj, g, j => by
+    show backIr env b (adj * eval env a) (backIr env a (adj * eval env b) g) j
+      = g j + adj * (eval env (deriv j a) * eval env b + eval env a * eval env (deriv j b))
+    rw [backIr_spec env b, backIr_spec env a]
+    ring
+  | .neg a, adj, g, j => by
+    show backIr env a (-adj) g j = g j + adj * -eval env (deriv j a)
+    rw [backIr_spec env a]
+    ring
+
+/-- The gradient by leeai's rules. -/
+def gradIr (env : Nat → Int) (e : Expr) : Nat → Int := backIr env e 1 (fun _ => 0)
+
+theorem gradIr_spec (env : Nat → Int) (e : Expr) (j : Nat) :
+    gradIr env e j = eval env (deriv j e) unfolding gradIr := by
+  unfold gradIr
+  rw [backIr_spec env e 1 (fun _ => 0) j]
+  show 0 + 1 * eval env (deriv j e) = eval env (deriv j e)
+  ring
+
+/-- leeai's reverse mode agrees with Lee's `AD.grad` (and so with forward mode, `AD.fwd_dot`). -/
+theorem gradIr_eq_grad (env : Nat → Int) (e : Expr) (j : Nat) : gradIr env e j = grad env e j := by
+  rw [gradIr_spec env e j, grad_spec env e j]
+
+end Leeai.Proofs
