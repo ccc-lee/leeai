@@ -1,0 +1,49 @@
+import Leeai
+open Leeai
+open Leeai.World
+
+def r4 (x : Float) : String := fmt x 4
+
+-- CartPole against gymnasium 1.4: from state (0.01, -0.02, 0.03, 0.04), the same 30 actions
+def acts : List Nat := (List.range 3).foldl (fun acc _ => acc ++ [1, 0, 0, 1, 1, 1, 0, 1, 0, 0]) []
+
+def traj : Array (Array Float) :=
+  (acts.foldl (fun (acc : CartPole.State × Array (Array Float)) a =>
+    let s := CartPole.step acc.1 a
+    (s, acc.2.push s.obs)) (({ x := 0.01, xDot := -0.02, theta := 0.03, thetaDot := 0.04 } : CartPole.State), (Array.empty : Array (Array Float)))).2
+
+#eval (traj.getD 9 #[]).toList.map r4
+-- expect: ["0.0329", "-0.0238", "0.0055", "0.1238"]
+#eval (traj.getD 29 #[]).toList.map r4
+-- expect: ["0.0778", "-0.0243", "-0.0206", "0.1340"]
+
+-- the balance controller lasts the full 500 steps; always pushing right falls quickly
+def episodeLen (e : Env) (p : Array Float → Rng → Nat × Rng) : Nat :=
+  let ((_, as, _), _) := e.rollout p (Rng.seed 1)
+  as.size
+#eval episodeLen cartPole (fun o g => (CartPole.balance ⟨o.getD 0 0.0, o.getD 1 0.0, o.getD 2 0.0, o.getD 3 0.0⟩, g))
+-- expect: 500
+#eval decide (episodeLen cartPole (fun _ g => (1, g)) < 20)
+-- expect: true
+
+-- FrozenLake (not slippery) against gymnasium: down, down, right, right, down, right reaches the goal
+def flPath : List (Nat × Float × Bool) :=
+  let m := FrozenLake.Map.default4
+  ([1, 1, 2, 2, 1, 2].foldl (fun (acc : Nat × List (Nat × Float × Bool)) a =>
+    let (r, _) := FrozenLake.step m false acc.1 a (Rng.seed 0)
+    (r.state, acc.2 ++ [(r.state, r.reward, r.done)])) (0, [])).2
+#eval flPath.map (fun (p : Nat × Float × Bool) => (p.1, p.2.2))
+-- expect: [(4, false), (8, false), (9, false), (10, false), (14, false), (15, true)]
+
+#eval (make "FrozenLake-v1").map (fun e => e.render #[5.0])
+-- expect: some "SFFF\nF@FH\nFFFH\nHFFG"
+#eval (make "Pong-v5").isSome
+-- expect: false
+
+-- Q-learning on the non-slippery lake finds a path to the goal
+def qPolicy : Float :=
+  let e := frozenLake .default4 false
+  let ((t, _), _) := qLearning e { episodes := 300, alpha := 0.5, gamma := 0.95 } (Rng.seed 4)
+  successRate e (fun o g => (t.best (stateOf o), g)) 1 (Rng.seed 5)
+#eval fmt qPolicy 2
+-- expect: "1.00"

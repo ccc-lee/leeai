@@ -1,0 +1,25 @@
+-- Tabular Q-learning on gym's slippery FrozenLake-v1 (4×4): 4000 episodes with ε falling from 1 to 0.05,
+-- then the greedy policy's success rate over 1000 episodes (the optimum is about 0.74; random play ≈ 0.015).
+import Leeai
+open Leeai
+open Leeai.World
+
+def arrows : Array String := #["←", "↓", "→", "↑"]
+
+def main : IO Unit := do
+  let e := (make "FrozenLake-v1").getD cartPole
+  let ((t, rets), _) := qLearning e { episodes := 4000, alpha := 0.1, gamma := 0.99 } (Rng.seed 1)
+  let early := (rets.extract 0 500).foldl (· + ·) 0.0 / 500.0
+  let late := (rets.extract 3500 4000).foldl (· + ·) 0.0 / 500.0
+  let m := FrozenLake.Map.default4
+  for r in List.range 4 do
+    IO.eprintln (String.join ((List.range 4).map (fun c =>
+      let s := r * 4 + c
+      if m.terminal s then String.singleton (m.cell s) else arrows.getD (t.best s) "?")))
+  let greedy := successRate e (fun o g => (t.best (stateOf o), g)) 1000 (Rng.seed 2)
+  let random := successRate e (fun _ g => g.below 4) 1000 (Rng.seed 3)
+  IO.eprintln s!"success while learning: first 500 {fmt early 3}, last 500 {fmt late 3}; greedy {fmt greedy 3}, random {fmt random 3}"
+  IO.println s!"greedy policy succeeds ≥ 60%: {decide (greedy ≥ 0.6)}"
+  IO.println s!"better than random: {decide (greedy > 10.0 * random)}"
+-- expect: greedy policy succeeds ≥ 60%: true
+-- expect: better than random: true

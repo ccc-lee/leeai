@@ -1,0 +1,93 @@
+/-! Tabular agents: Q-learning with ε-greedy exploration, greedy policies from a Q table, and success
+rates over many episodes. -/
+import Leeai.World.Env
+
+namespace Leeai.World
+
+/-- A Q table: `q[s * actions + a]`. -/
+structure QTable where
+  states : Nat
+  actions : Nat
+  q : Array Float
+
+def QTable.zero (s a : Nat) : QTable := ⟨s, a, Array.mkArray (s * a) 0.0⟩
+
+def QTable.get (t : QTable) (s a : Nat) : Float := t.q.getD (s * t.actions + a) 0.0
+
+/-- The best action in state `s` (the lowest index among ties). -/
+def QTable.best (t : QTable) (s : Nat) : Nat :=
+  ((List.range t.actions).foldl (fun (acc : Nat × Float) a =>
+    if Float.lt acc.2 (t.get s a) then (a, t.get s a) else acc) (0, t.get s 0)).1
+
+/-- A best action in state `s`, ties broken at random (so an untrained table explores). -/
+def QTable.bestRandom (t : QTable) (s : Nat) (g : Rng) : Nat × Rng :=
+  let m := t.get s (t.best s)
+  let ties := (List.range t.actions).filter (fun a => t.get s a == m)
+  let (k, g) := g.below ties.length
+  (ties.getD k 0, g)
+
+def QTable.maxQ (t : QTable) (s : Nat) : Float := t.get s (t.best s)
+
+structure QOptions where
+  episodes : Nat := 3000
+  alpha : Float := 0.1
+  gamma : Float := 0.99
+  epsStart : Float := 1.0
+  epsEnd : Float := 0.05
+
+def stateOf (o : Array Float) : Nat := (o.getD 0 0.0).toNat
+
+/-- One episode of ε-greedy Q-learning; returns the table, the episode's return and the rng. -/
+def qEpisode (e : Env) (o : QOptions) (eps : Float) (t : QTable) (g : Rng) : (QTable × Float) × Rng := Id.run do
+  let (o0, g0) := e.reset g
+  let mut s := stateOf o0
+  let mut g := g0
+  let mut t := t
+  let mut ret := 0.0
+  for n in List.range e.maxSteps do
+    let (u, g1) := g.uniform
+    let (ra, g2) := g1.below t.actions
+    let (b, g2) := t.bestRandom s g2
+    let a := if u < eps then ra else b
+    let (r, g3) := e.stepN #[s.toFloat] a n g2
+    let s' := stateOf r.obs
+    let target := r.reward + (if r.terminated then 0.0 else o.gamma * t.maxQ s')
+    let i := s * t.actions + a
+    t := { t with q := t.q.set! i (t.get s a + o.alpha * (target - t.get s a)) }
+    ret := ret + r.reward
+    s := s'
+    g := g3
+    if r.terminated || r.truncated then break
+  return ((t, ret), g)
+
+/-- Q-learning over `o.episodes` episodes with ε falling linearly; the table and every episode's return. -/
+def qLearning (e : Env) (o : QOptions) (g : Rng) : (QTable × Array Float) × Rng := Id.run do
+  let ns := match e.observationSpace with
+    | .discrete n => n
+    | .box _ _ => 0
+  let na := match e.actionSpace with
+    | .discrete n => n
+    | .box _ _ => 0
+  let mut t := QTable.zero ns na
+  let mut g := g
+  let mut rets : Array Float := Array.empty
+  for k in List.range o.episodes do
+    let frac := k.toFloat / (Nat.max 1 (o.episodes - 1)).toFloat
+    let eps := o.epsStart + (o.epsEnd - o.epsStart) * frac
+    let ((t', r), g') := qEpisode e o eps t g
+    t := t'
+    g := g'
+    rets := rets.push r
+  return ((t, rets), g)
+
+/-- The fraction of `n` episodes of `policy` with a positive return. -/
+def successRate (e : Env) (policy : Array Float → Rng → Nat × Rng) (n : Nat) (g : Rng) : Float := Id.run do
+  let mut g := g
+  let mut wins := 0
+  for _ in List.range n do
+    let ((_, _, rs), g') := e.rollout policy g
+    g := g'
+    if rs.foldl (· + ·) 0.0 > 0.0 then wins := wins + 1
+  return wins.toFloat / n.toFloat
+
+end Leeai.World

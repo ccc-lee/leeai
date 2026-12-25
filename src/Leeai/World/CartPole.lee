@@ -1,0 +1,67 @@
+/-! CartPole-v1 as a pure environment, with gymnasium's physics (explicit Euler, force 10 N, τ = 0.02 s)
+and its termination rules (|x| > 2.4, |θ| > 12°, 500 steps). -/
+import Leeai.Rand
+
+namespace Leeai.World.CartPole
+
+/-- Cart position, cart velocity, pole angle (radians, 0 is upright), pole angular velocity. -/
+structure State where
+  x : Float
+  xDot : Float
+  theta : Float
+  thetaDot : Float
+
+instance : Inhabited State := ⟨⟨0.0, 0.0, 0.0, 0.0⟩⟩
+
+def gravity : Float := 9.8
+def cartMass : Float := 1.0
+def poleMass : Float := 0.1
+def totalMass : Float := cartMass + poleMass
+def poleLen : Float := 0.5
+def forceMag : Float := 10.0
+def tau : Float := 0.02
+def xLimit : Float := 2.4
+def thetaLimit : Float := 12.0 * 2.0 * 3.141592653589793 / 360.0
+def maxSteps : Nat := 500
+
+def State.obs (s : State) : Array Float := #[s.x, s.xDot, s.theta, s.thetaDot]
+
+/-- gymnasium's reset: every entry uniform in [-0.05, 0.05]. -/
+def reset (g : Rng) : State × Rng :=
+  let (a, g) := g.uniform
+  let (b, g) := g.uniform
+  let (c, g) := g.uniform
+  let (d, g) := g.uniform
+  (⟨a * 0.1 - 0.05, b * 0.1 - 0.05, c * 0.1 - 0.05, d * 0.1 - 0.05⟩, g)
+
+/-- One step with action 0 (push left) or 1 (push right). -/
+def step (s : State) (a : Nat) : State :=
+  let force := if a == 1 then forceMag else -forceMag
+  let c := Float.cos s.theta
+  let sn := Float.sin s.theta
+  let temp := (force + poleMass * poleLen * s.thetaDot * s.thetaDot * sn) / totalMass
+  let thetaAcc := (gravity * sn - c * temp) / (poleLen * (4.0 / 3.0 - poleMass * c * c / totalMass))
+  let xAcc := temp - poleMass * poleLen * thetaAcc * c / totalMass
+  ⟨s.x + tau * s.xDot, s.xDot + tau * xAcc, s.theta + tau * s.thetaDot, s.thetaDot + tau * thetaAcc⟩
+
+/-- The pole fell or the cart left the track. -/
+def terminated (s : State) : Bool :=
+  Float.abs s.x > xLimit || Float.abs s.theta > thetaLimit
+
+/-- A hand-written controller: push towards the side the pole is falling to. -/
+def balance (s : State) : Nat := if s.theta + s.thetaDot > 0.0 then 1 else 0
+
+/-- The column of position `v` on a text track `width` wide. -/
+def colOf (width : Nat) (v : Float) : Nat :=
+  let c := ((v + xLimit) * (width - 1).toFloat / (2.0 * xLimit)).round
+  Nat.min (if c < 0.0 then 0 else c.toNat) (width - 1)
+
+def row (width : Nat) (marks : List (Nat × Char)) : String :=
+  String.mk (marks.foldl (fun (a : Array Char) (p : Nat × Char) => a.set! p.1 p.2) (Array.mkArray width ' ')).toList
+
+/-- Two text rows: the pole tip `o` above the track `|…C…|`. -/
+def render (s : State) (width : Nat) : String :=
+  let tip := colOf width (s.x + 2.0 * poleLen * Float.sin s.theta)
+  row width [(tip, 'o')] ++ "\n" ++ row width [(0, '|'), (width - 1, '|'), (colOf width s.x, 'C')]
+
+end Leeai.World.CartPole
