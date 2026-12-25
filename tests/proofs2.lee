@@ -1,0 +1,28 @@
+-- Proofs II (`Leeai.Proofs2`, over Rat): centered and scaled values have mean 0; softmax over an
+-- exponential-like function sums to 1 and ignores a common shift. The theorems are applied to a concrete
+-- vector; `exp` has no exact rational version, so the exponential-like instance here is
+-- the constant `E = 1` (positive, `1 = 1 * 1`), enough to apply every theorem.
+-- expect: 0
+-- expect: true
+import Leeai
+open Leeai.Proofs2
+
+def one : ExpLike := ⟨fun _ => 1, fun _ => by
+    show (0 : Rat) < 1
+    linarith, fun _ _ => by
+    show (1 : Rat) = 1 * 1
+    ring⟩
+
+@[reducible] def xs : List Rat := [1, 2, 6]
+
+theorem xs_len : rlen xs ≠ 0 := ne_of_pos (rlen_pos 1 [2, 6])
+theorem xs_ne : xs ≠ [] := by intro h; cases h
+
+-- the theorems, instantiated
+example : mean (xs.map (fun x => (x - mean xs) * 5)) = 0 := normalized_mean xs 5 xs_len
+example : rsum (softmax one xs) = 1 := softmax_sum one xs xs_ne
+example : softmax one (xs.map (fun x => x + 7)) = softmax one xs := softmax_shift one 7 xs xs_ne
+
+def main : IO Unit := do
+  IO.println s!"{(rsum (xs.map (fun x => x - mean xs))).num}"
+  IO.println s!"{decide (rsum (softmax one xs) = 1)}"

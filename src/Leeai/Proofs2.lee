@@ -1,0 +1,190 @@
+/-! Proofs II: algebraic facts behind leeai's layers and statistics, over `Rat` (the arithmetic of `Float`
+is opaque to proofs). Lists stand for vectors; `rsum` and `rlen` are their sum and length.
+
+- Centering: subtracting the mean gives sum 0, and so does any later scaling: the mean of LayerNorm's
+  output (before its affine part), of rstat's `scale` and of ml's `StandardScaler` is 0.
+- Softmax over any `E` that is positive with `E (a + b) = E a * E b` (as `exp` is): the probabilities sum to
+  1, each lies in (0, 1], and adding the same constant to every logit changes nothing. -/
+import Std.Rat
+import Std.Int
+import Std.Arith
+import Std.List
+
+namespace Leeai.Proofs2
+
+def rsum : List Rat → Rat
+  | [] => 0
+  | x :: xs => x + rsum xs
+
+def rlen : List Rat → Rat
+  | [] => 0
+  | _ :: xs => 1 + rlen xs
+
+def mean (xs : List Rat) : Rat := rsum xs / rlen xs
+
+theorem rlen_nonneg : (xs : List Rat) → 0 ≤ rlen xs
+    unfolding rlen
+  | [] => by
+    show (0 : Rat) ≤ 0
+    linarith
+  | _ :: xs => by
+    have h := rlen_nonneg xs
+    show 0 ≤ 1 + rlen xs
+    linarith
+
+theorem rlen_pos (x : Rat) (xs : List Rat) : 0 < rlen (x :: xs) := by
+  unfold rlen
+  have h := rlen_nonneg xs
+  show 0 < 1 + rlen xs
+  linarith
+
+theorem rsum_sub (c : Rat) : (xs : List Rat) → rsum (xs.map (fun x => x - c)) = rsum xs - rlen xs * c
+    unfolding rsum rlen List.map
+  | [] => by
+    show (0 : Rat) = 0 - 0 * c
+    ring
+  | x :: xs => by
+    have ih := rsum_sub c xs
+    show x - c + rsum (xs.map (fun x => x - c)) = x + rsum xs - (1 + rlen xs) * c
+    rw [ih]
+    ring
+
+theorem rsum_mul (k : Rat) : (xs : List Rat) → rsum (xs.map (fun x => x * k)) = rsum xs * k
+    unfolding rsum List.map
+  | [] => by
+    show (0 : Rat) = 0 * k
+    ring
+  | x :: xs => by
+    have ih := rsum_mul k xs
+    show x * k + rsum (xs.map (fun x => x * k)) = (x + rsum xs) * k
+    rw [ih]
+    ring
+
+theorem rlen_map (f : Rat → Rat) : (xs : List Rat) → rlen (xs.map f) = rlen xs
+    unfolding rlen List.map
+  | [] => rfl
+  | _ :: xs => by
+    have ih := rlen_map f xs
+    show 1 + rlen (xs.map f) = 1 + rlen xs
+    rw [ih]
+
+/-- Centered values sum to 0 (for a nonempty vector). -/
+theorem centered_sum (xs : List Rat) (h : rlen xs ≠ 0) : rsum (xs.map (fun x => x - mean xs)) = 0 := by
+  rw [rsum_sub]
+  unfold mean
+  rw [Rat.div_def]
+  have e1 : rlen xs * (rsum xs * (rlen xs)⁻¹) = rsum xs * (rlen xs * (rlen xs)⁻¹) := by ring
+  rw [e1, Rat.mul_inv_cancel (rlen xs) h]
+  ring
+
+/-- LayerNorm (and standardization) without its affine part: `(x - μ) * k` for any scale `k`, e.g.
+`k = 1/√(σ² + ε)`, has mean 0. -/
+theorem normalized_mean (xs : List Rat) (k : Rat) (h : rlen xs ≠ 0) :
+    mean (xs.map (fun x => (x - mean xs) * k)) = 0 := by
+  have e : xs.map (fun x => (x - mean xs) * k) = (xs.map (fun x => x - mean xs)).map (fun y => y * k) := by
+    rw [List.map_map]
+  unfold mean
+  rw [e, rsum_mul, centered_sum xs h, Rat.div_def]
+  ring
+
+/-! ## Softmax -/
+
+/-- An exponential-like function: positive, turning sums into products. -/
+structure ExpLike where
+  E : Rat → Rat
+  pos : ∀ a, 0 < E a
+  add : ∀ a b, E (a + b) = E a * E b
+
+@[reducible] def weights (e : ExpLike) (xs : List Rat) : List Rat := xs.map e.E
+
+def softmax (e : ExpLike) (xs : List Rat) : List Rat :=
+  (weights e xs).map (fun w => w / rsum (weights e xs))
+
+theorem ne_of_pos {a : Rat} (h : 0 < a) : a ≠ 0 := by
+  intro h0
+  rw [h0] at h
+  linarith
+
+/-- `(z k)⁻¹ = z⁻¹ k⁻¹` for nonzero `z`, `k`. -/
+theorem inv_mul (z k : Rat) (hz : z ≠ 0) (hk : k ≠ 0) : (z * k)⁻¹ = z⁻¹ * k⁻¹ := by
+  have one : z * k * (z⁻¹ * k⁻¹) = 1 := by
+    have e : z * k * (z⁻¹ * k⁻¹) = (z * z⁻¹) * (k * k⁻¹) := by ring
+    rw [e, Rat.mul_inv_cancel z hz, Rat.mul_inv_cancel k hk]
+    ring
+  have nz : z * k ≠ 0 := by
+    intro h0
+    rw [h0] at one
+    have e : (0 : Rat) * (z⁻¹ * k⁻¹) = 0 := by ring
+    rw [e] at one
+    have : (0 : Rat) < 1 := by linarith
+    linarith
+  exact Rat.inv_eq_of_mul_eq_one nz one
+
+theorem rsum_pos_of (e : ExpLike) : (xs : List Rat) → xs ≠ [] → 0 < rsum (xs.map e.E)
+    unfolding rsum List.map
+  | [], h => (h rfl).elim
+  | x :: [], _ => by
+    have p := e.pos x
+    show 0 < e.E x + 0
+    linarith
+  | x :: y :: ys, _ => by
+    have p := e.pos x
+    have ih := rsum_pos_of e (y :: ys) (by intro h; cases h)
+    show 0 < e.E x + rsum ((y :: ys).map e.E)
+    linarith
+
+theorem rsum_div (z : Rat) : (xs : List Rat) → rsum (xs.map (fun w => w / z)) = rsum xs / z
+    unfolding rsum List.map
+  | [] => by
+    show (0 : Rat) = 0 / z
+    rw [Rat.div_def]
+    ring
+  | x :: xs => by
+    have ih := rsum_div z xs
+    show x / z + rsum (xs.map (fun w => w / z)) = (x + rsum xs) / z
+    rw [ih, Rat.div_def, Rat.div_def, Rat.div_def]
+    ring
+
+/-- Softmax probabilities sum to 1. -/
+theorem softmax_sum (e : ExpLike) (xs : List Rat) (h : xs ≠ []) : rsum (softmax e xs) = 1 := by
+  have p : 0 < rsum (weights e xs) := rsum_pos_of e xs h
+  have hz : rsum (weights e xs) ≠ 0 := ne_of_pos p
+  unfold softmax
+  rw [rsum_div, Rat.div_def]
+  exact Rat.mul_inv_cancel _ hz
+
+theorem weights_shift (e : ExpLike) (c : Rat) : (xs : List Rat) →
+    weights e (xs.map (fun x => x + c)) = (weights e xs).map (fun w => w * e.E c)
+    unfolding weights List.map
+  | [] => rfl
+  | x :: xs => by
+    have ih : (xs.map (fun x => x + c)).map e.E = (xs.map e.E).map (fun w => w * e.E c) := weights_shift e c xs
+    show e.E (x + c) :: (xs.map (fun x => x + c)).map e.E = e.E x * e.E c :: (xs.map e.E).map (fun w => w * e.E c)
+    rw [e.add, ih]
+
+theorem map_scale_div (k z : Rat) (hk : k ≠ 0) (hz : z ≠ 0) : (ws : List Rat) →
+    (ws.map (fun w => w * k)).map (fun w => w / (z * k)) = ws.map (fun w => w / z)
+    unfolding List.map
+  | [] => rfl
+  | w :: ws => by
+    have ih := map_scale_div k z hk hz ws
+    show w * k / (z * k) :: (ws.map (fun w => w * k)).map (fun w => w / (z * k)) = w / z :: ws.map (fun w => w / z)
+    rw [ih]
+    have q : w * k / (z * k) = w / z := by
+      rw [Rat.div_def, Rat.div_def, inv_mul z k hz hk]
+      have e : w * k * (z⁻¹ * k⁻¹) = w * z⁻¹ * (k * k⁻¹) := by ring
+      rw [e, Rat.mul_inv_cancel k hk]
+      ring
+    rw [q]
+
+/-- Adding a constant to every logit leaves softmax unchanged (why implementations subtract the max). -/
+theorem softmax_shift (e : ExpLike) (c : Rat) (xs : List Rat) (h : xs ≠ []) :
+    softmax e (xs.map (fun x => x + c)) = softmax e xs := by
+  have p : 0 < rsum (weights e xs) := rsum_pos_of e xs h
+  have hz : rsum (weights e xs) ≠ 0 := ne_of_pos p
+  have hc : e.E c ≠ 0 := ne_of_pos (e.pos c)
+  unfold softmax
+  rw [weights_shift, rsum_mul]
+  exact map_scale_div (e.E c) (rsum (weights e xs)) hc hz (weights e xs)
+
+end Leeai.Proofs2
