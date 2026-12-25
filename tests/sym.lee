@@ -1,0 +1,63 @@
+-- leeai.sym against sympy 1.14 (each result was parsed by sympy and checked equal to sympy's own:
+-- simplify(ours - sympy) == 0, antiderivatives up to a constant). LaTeX differs from sympy only in term order.
+import Leeai
+open Leeai.Sym
+open Leeai.Sym.Expr
+
+def x : Expr := .sym "x"
+def y : Expr := .sym "y"
+
+#eval toString (norm (x + x + 3 * x * y - y * x + 2))
+-- expect: "2*x*y + 2*x + 2"
+#eval toString (norm (pw x 2 * x / x * 4 / 8))
+-- expect: "x**2/2"
+#eval toString (expand (pw (x + 1) 3))
+-- expect: "x**3 + 3*x**2 + 3*x + 1"
+#eval toString (expand ((x + y) * (x - y)))
+-- expect: "x**2 - y**2"
+#eval toString (diff (pw x 3 + sin x * exp (2 * x)) "x")
+-- expect: "cos(x)*exp(2*x) + 2*exp(2*x)*sin(x) + 3*x**2"
+#eval toString (diff (log (pw x 2 + 1)) "x")
+-- expect: "2*x/(x**2 + 1)"
+#eval toString (diff (sqrt x) "x")
+-- expect: "1/(2*sqrt(x))"
+#eval toString (diff (tan x) "x")
+-- expect: "tan(x)**2 + 1"
+#eval toString ((integrate (3 * pw x 2 + 2 * x + 1) "x").getD 0)
+-- expect: "x**3 + x**2 + x"
+#eval toString ((integrate (exp (3 * x) + cos x + 1 / x) "x").getD 0)
+-- expect: "exp(3*x)/3 + log(x) + sin(x)"
+#eval toString ((integrate (pw (x + 1) 2) "x").getD 0)
+-- expect: "(x + 1)**3/3"
+#eval toString ((integrate (sqrt x + log x) "x").getD 0)
+-- expect: "log(x)*x + 2*x**(3/2)/3 - x"
+#eval toString ((integrate (1 / (2 * x + 1)) "x").getD 0)
+-- expect: "log(2*x + 1)/2"
+#eval toString (subs (pw x 2 + y) "x" (y + 1))
+-- expect: "(y + 1)**2 + y"
+#eval (solve (pw x 2 - 5 * x + 6) "x").map toString
+-- expect: ["2", "3"]
+#eval (solve (pw x 2 - 2) "x").map toString
+-- expect: ["-sqrt(2)", "sqrt(2)"]
+#eval (solve (2 * x + 3) "x").map toString
+-- expect: ["-3/2"]
+#eval (solve (pw x 2 + 1) "x").map toString
+-- expect: []
+#eval ((linsolve [x + y - 3, x - y - 1] ["x", "y"]).getD []).map (fun p => (p.1, p.2.str))
+-- expect: [("x", "2"), ("y", "1")]
+#eval toString (series (exp x) "x" 0 5)
+-- expect: "x**4/24 + x**3/6 + x**2/2 + x + 1"
+#eval toString (series (sin x) "x" 0 6)
+-- expect: "x**5/120 - x**3/6 + x"
+#eval toString (series (log (1 + x)) "x" 0 4)
+-- expect: "x**3/3 - x**2/2 + x"
+#eval toString ((limit (sin x / x) "x" 0).getD 99)
+-- expect: "1"
+#eval toString ((limit ((pw x 2 - 1) / (x - 1)) "x" 1).getD 99)
+-- expect: "2"
+#eval toString ((limit ((1 - cos x) / pw x 2) "x" 0).getD 99)
+-- expect: "1/2"
+#eval latex (norm (pw x 2 / 2 + sin x + sqrt y))
+-- expect: "\\frac{x^{2}}{2} + \\sin{\\left(x \\right)} + \\sqrt{y}"
+#eval Leeai.fmt (evalf (fun _ => 2.0) (pw x 2 + 1)) 3
+-- expect: "5.000"

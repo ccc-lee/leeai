@@ -1,0 +1,211 @@
+/-! Symbolic expressions in the style of sympy. An expression is built from exact rationals, symbols, sums,
+products, rational powers and the functions `sin`, `cos`, `tan`, `exp`, `log`. `norm` puts it in a
+canonical form (sympy's automatic simplification): sums and products flattened, numeric parts folded,
+like terms collected, equal bases combined, special values (`sin 0`, `exp 0`, `log 1`, `exp (log x)`, …)
+taken. Terms are ordered by degree (highest first), factors by name. Printing: sympy's `str` syntax
+(`x**2 + 2*x + 1`, `x/2`, `sqrt(x)`) and LaTeX. -/
+import Leeai.Sym.Q
+
+namespace Leeai.Sym
+
+inductive Expr where
+  | num (q : Q)
+  | sym (name : String)
+  | add (a b : Expr)
+  | mul (a b : Expr)
+  | pow (b : Expr) (e : Q)
+  | fn (f : String) (a : Expr)
+
+instance : Inhabited Expr := ⟨.num Q.zero⟩
+
+namespace Expr
+
+def n (k : Nat) : Expr := .num (Q.ofNat k)
+def ofInt (k : Int) : Expr := .num (Q.ofInt k)
+def rat (a : Int) (b : Nat) : Expr := .num (Q.frac a b)
+
+instance : Add Expr := ⟨Expr.add⟩
+instance : Mul Expr := ⟨Expr.mul⟩
+instance : Sub Expr := ⟨fun a b => Expr.add a (Expr.mul (Expr.num (Q.ofInt (-1))) b)⟩
+instance : Neg Expr := ⟨fun a => Expr.mul (Expr.num (Q.ofInt (-1))) a⟩
+instance : Div Expr := ⟨fun a b => Expr.mul a (Expr.pow b (Q.ofInt (-1)))⟩
+def pw (a : Expr) (k : Nat) : Expr := Expr.pow a (Q.ofNat k)
+instance {k : Nat} : OfNat Expr k := ⟨Expr.num (Q.ofNat k)⟩
+
+def sin (a : Expr) : Expr := .fn "sin" a
+def cos (a : Expr) : Expr := .fn "cos" a
+def tan (a : Expr) : Expr := .fn "tan" a
+def exp (a : Expr) : Expr := .fn "exp" a
+def log (a : Expr) : Expr := .fn "log" a
+def sqrt (a : Expr) : Expr := .pow a (Q.frac 1 2)
+def powQ (a : Expr) (q : Q) : Expr := .pow a q
+
+/-! ## Printing (sympy's `str`) -/
+
+def isAtom : Expr → Bool
+  | .sym _ => true
+  | .fn _ _ => true
+  | .num q => !q.isNeg && q.isInt
+  | _ => false
+
+mutual
+  partial def str : Expr → String
+    | .num q => q.str
+    | .sym s => s
+    | .fn f a => f ++ "(" ++ str a ++ ")"
+    | .add a b => sumStr (flatAdd (.add a b))
+    | e => termStr (termOf e)
+
+  partial def flatAdd : Expr → List Expr
+    | .add a b => flatAdd a ++ flatAdd b
+    | e => [e]
+
+  /-- A product as its coefficient and factors `(base, exponent)`. -/
+  partial def termOf : Expr → Q × List (Expr × Q)
+    | .num q => (q, [])
+    | .mul a b =>
+      let (c1, f1) := termOf a
+      let (c2, f2) := termOf b
+      (c1 * c2, f1 ++ f2)
+    | .pow b k => (Q.one, [(b, k)])
+    | e => (Q.one, [(e, Q.one)])
+
+  partial def baseStr (b : Expr) : String := if isAtom b then str b else "(" ++ str b ++ ")"
+
+  partial def factorStr (f : Expr × Q) : String :=
+    if f.2.isOne then baseStr f.1
+    else if f.2 == Q.frac 1 2 then "sqrt(" ++ str f.1 ++ ")"
+    else if f.2.isInt && !f.2.isNeg then baseStr f.1 ++ "**" ++ f.2.str
+    else baseStr f.1 ++ "**(" ++ f.2.str ++ ")"
+
+  /-- A term with a non-negative coefficient… or any: the sign is printed in front. -/
+  partial def termStr (t : Q × List (Expr × Q)) : String :=
+    let c := t.1
+    let sign := if c.isNeg then "-" else ""
+    let a := if c.isNeg then -c else c
+    let pos := t.2.filter (fun f => !f.2.isNeg)
+    let neg := (t.2.filter (fun f => f.2.isNeg)).map (fun f => (f.1, -f.2))
+    let numParts := (if a.num.natAbs != 1 || pos.isEmpty then [toString a.num.natAbs] else []) ++ pos.map factorStr
+    let numS := "*".intercalate numParts
+    let denParts := (if a.den != 1 then [toString a.den] else []) ++ neg.map factorStr
+    let body := match denParts with
+      | [] => numS
+      | [d] => numS ++ "/" ++ d
+      | ds => numS ++ "/(" ++ "*".intercalate ds ++ ")"
+    sign ++ body
+
+  partial def sumStr : List Expr → String
+    | [] => "0"
+    | t :: ts => ts.foldl (fun acc e =>
+        let (c, fs) := termOf e
+        if c.isNeg then acc ++ " - " ++ termStr (-c, fs) else acc ++ " + " ++ termStr (c, fs)) (termStr (termOf t))
+end
+
+instance : ToString Expr := ⟨str⟩
+
+/-! ## Canonical form -/
+
+def key (e : Expr) : String := str e
+
+/-- Combine equal bases (adding exponents), drop exponent 0, sort by key. -/
+def mergeFactors (fs : List (Expr × Q)) : List (Expr × Q) :=
+  let merged := fs.foldl (fun (acc : List (Expr × Q)) f =>
+    let k := key f.1
+    if acc.any (fun g => key g.1 == k) then acc.map (fun g => if key g.1 == k then (g.1, g.2 + f.2) else g) else acc ++ [f]) []
+  (merged.filter (fun f => !f.2.isZero)).mergeSort (fun a b => decide (key a.1 ≤ key b.1))
+
+def degree (fs : List (Expr × Q)) : Float := fs.foldl (fun a f => a + f.2.toFloat) 0.0
+
+def buildTerm (c : Q) (fs : List (Expr × Q)) : Expr :=
+  if c.isZero then .num Q.zero else
+  let facs := fs.map (fun f => if f.2.isOne then f.1 else .pow f.1 f.2)
+  match facs with
+  | [] => .num c
+  | x :: xs =>
+    let p := xs.foldl (fun acc y => .mul acc y) x
+    if c.isOne then p else .mul (.num c) p
+
+def termKey (fs : List (Expr × Q)) : String := ",".intercalate (fs.map (fun f => key f.1 ++ "^" ++ f.2.str))
+
+/-- A sum from its terms: like terms collected, zero terms dropped, highest degree first. -/
+def fromTerms (ts : List (Q × List (Expr × Q))) : Expr :=
+  let merged := ts.foldl (fun (acc : List (Q × List (Expr × Q))) t =>
+    let k := termKey t.2
+    if acc.any (fun u => termKey u.2 == k) then acc.map (fun u => if termKey u.2 == k then (u.1 + t.1, u.2) else u) else acc ++ [t]) []
+  let kept := merged.filter (fun t => !t.1.isZero)
+  let sorted := kept.mergeSort (fun a b =>
+    let da := degree a.2
+    let db := degree b.2
+    if da == db then decide (termKey a.2 ≤ termKey b.2) else Float.lt db da)
+  match sorted.map (fun t => buildTerm t.1 t.2) with
+  | [] => .num Q.zero
+  | x :: xs => xs.foldl (fun acc y => .add acc y) x
+
+/-- The factors of a normalized expression seen as one product (a sum is one factor). -/
+def factorsOf (e : Expr) : Q × List (Expr × Q) :=
+  match e with
+  | .add _ _ => (Q.one, [(e, Q.one)])
+  | _ => termOf e
+
+def termsOf (e : Expr) : List (Q × List (Expr × Q)) := (flatAdd e).map termOf
+
+def mulN (a b : Expr) : Expr :=
+  let (c1, f1) := factorsOf a
+  let (c2, f2) := factorsOf b
+  buildTerm (c1 * c2) (mergeFactors (f1 ++ f2))
+
+/-- `n = s² r` with `s` as large as possible: `(s, r)`. -/
+def squarePart (n : Nat) : Nat × Nat :=
+  let s := ((List.range (Q.isqrt n + 1)).filter (fun k => k > 0 && n % (k * k) == 0)).foldl Nat.max 1
+  (s, n / (s * s))
+
+mutual
+  partial def powN (b : Expr) (k : Q) : Expr :=
+    if k.isZero then .num Q.one else
+    if k.isOne then b else
+    match b with
+    | .num q =>
+      if q.isZero then (if k.isNeg then .pow b k else .num Q.zero)
+      else if k.isInt then .num (Q.powInt q k)
+      else
+        match (if k.den == 2 then q.sqrt? else none) with
+        | some r => .num (Q.powInt r (Q.ofInt k.num))
+        | none =>
+          let (sq, r) := squarePart q.num.natAbs
+          if k.den == 2 && q.isInt && !q.isNeg && sq > 1 then
+            mulN (.num (Q.powInt (Q.ofNat sq) (Q.ofInt k.num))) (.pow (.num (Q.ofNat r)) k)
+          else .pow b k
+    | .pow b' k' => powN b' (k' * k)
+    | .add _ _ => .pow b k
+    | _ =>
+      let (c, fs) := termOf b
+      let cpart : Expr := if c.isOne then .num Q.one else powN (.num c) k
+      mulN cpart (buildTerm Q.one (mergeFactors (fs.map (fun f => (f.1, f.2 * k)))))
+
+  partial def fnN (f : String) (a : Expr) : Expr :=
+    match f, a with
+    | "sin", .num q => if q.isZero then .num Q.zero else .fn f a
+    | "tan", .num q => if q.isZero then .num Q.zero else .fn f a
+    | "cos", .num q => if q.isZero then .num Q.one else .fn f a
+    | "exp", .num q => if q.isZero then .num Q.one else .fn f a
+    | "log", .num q => if q.isOne then .num Q.zero else .fn f a
+    | "exp", .fn "log" x => x
+    | "log", .fn "exp" x => x
+    | "sin", _ => if (termOf a).1.isNeg then mulN (.num (Q.ofInt (-1))) (.fn f (mulN (.num (Q.ofInt (-1))) a)) else .fn f a
+    | "tan", _ => if (termOf a).1.isNeg then mulN (.num (Q.ofInt (-1))) (.fn f (mulN (.num (Q.ofInt (-1))) a)) else .fn f a
+    | "cos", _ => if (termOf a).1.isNeg then .fn f (mulN (.num (Q.ofInt (-1))) a) else .fn f a
+    | _, _ => .fn f a
+
+  /-- The canonical form. -/
+  partial def norm : Expr → Expr
+    | .num q => .num q
+    | .sym s => .sym s
+    | .fn f a => fnN f (norm a)
+    | .pow b k => powN (norm b) k
+    | .add a b => fromTerms (termsOf (norm a) ++ termsOf (norm b))
+    | .mul a b => mulN (norm a) (norm b)
+end
+
+end Expr
+
+end Leeai.Sym

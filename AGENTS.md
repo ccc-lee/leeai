@@ -44,8 +44,12 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `World/`: `CartPole`, `FrozenLake` (pure), `Env` (`make`, `Handle` with `IO.Ref`, `rollout`), `Agents` (Q-learning),
   `Pg` (REINFORCE, PPO on nn), `Gym` (gymnasium through `IO.Process.output`; open-loop only, lee-requests #13).
 - `Opt/` (namespace `Leeai.Opt`): gradient methods (`gradAD` from autograd), hill climbing, annealing, GA, LP, MILP.
-- `Graph/` (namespace `Leeai.Graph`, networkx-like): `Basic`, `Algorithms`, `Proofs` (path certificates). Next: sym
-  (sympy-like, v0.32).
+- `Graph/` (namespace `Leeai.Graph`, networkx-like): `Basic`, `Algorithms`, `Proofs` (path certificates).
+- `Sym/` (namespace `Leeai.Sym`, sympy-like): `Q` rationals, `Expr` with `norm` (canonical form; prints like sympy's
+  `str`), `Calculus` (`expand`, `diff`, `integrate`, `solve`, `linsolve`, `series`, `limit`, `latex`). `expand` must not
+  go through `norm` on products of sums (norm folds `(x+1)*(x+1)` back into a power): use `distribute`.
+- `Plot/` (namespace `Leeai.Plot`, R base graphics): options structures give R's optional arguments (`{}` = defaults);
+  `renderSvg`, `saveSvg`, `saveHtml` (interactive, offline), `showPlots` (`Std.Http`).
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
@@ -87,4 +91,6 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   joins that way. Never build a huge `List Char` (or other multi-million-element list): the runtime frees it
   recursively and overflows its stack (Bus error in `lee_free_shell`; lee-requests #12).
 - Shape equalities with variables (`numel [1, t * v] = numel [t, v]`): `show 1 * (t * v * 1) = t * (v * 1); ring`.
+- One big `def` with a long chain of `let`s and nested `if`s can make `lee check` use gigabytes: split it into small
+  helpers. `Array.replicate`/`Array.filterMap` do not exist (`Array.mkArray`, `filter` + `map`); there is no `HPow`.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

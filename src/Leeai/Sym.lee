@@ -1,0 +1,4 @@
+/-! leeai.sym: symbolic computation in the style of sympy (after leanai's `sci/sym`). -/
+import Leeai.Sym.Q
+import Leeai.Sym.Expr
+import Leeai.Sym.Calculus

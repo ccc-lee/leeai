@@ -1,0 +1,267 @@
+/-! sympy-style operations on `Expr`: `expand`, `diff`, `integrate` (polynomials and rational powers,
+`1/x`, `exp`/`sin`/`cos`/`log` and powers of linear arguments, by linearity), `subs`, `evalf`, `solve`
+(polynomial equations of degree ≤ 2, with radicals), `linsolve` (linear systems with rational
+coefficients), `series` (Taylor), `limit` (substitution, then l'Hôpital), `equals`, and LaTeX output. -/
+import Leeai.Sym.Expr
+
+namespace Leeai.Sym
+
+namespace Expr
+
+def neg1 : Expr := .num (Q.ofInt (-1))
+
+partial def freeOf (x : String) : Expr → Bool
+  | .num _ => true
+  | .sym s => s != x
+  | .add a b => freeOf x a && freeOf x b
+  | .mul a b => freeOf x a && freeOf x b
+  | .pow b _ => freeOf x b
+  | .fn _ a => freeOf x a
+
+/-- The product of two expanded expressions, term by term. -/
+def distribute (a b : Expr) : Expr :=
+  let ts := (flatAdd a).foldl (fun (out : List (Q × List (Expr × Q))) t =>
+    out ++ (flatAdd b).map (fun u => termOf (mulN t u))) []
+  fromTerms ts
+
+/-- Distribute products over sums and expand positive integer powers of sums. -/
+partial def expand : Expr → Expr
+  | .num q => .num q
+  | .sym s => .sym s
+  | .fn f a => norm (.fn f (expand a))
+  | .add a b => norm (.add (expand a) (expand b))
+  | .mul a b => distribute (expand a) (expand b)
+  | .pow b k =>
+    let be := expand b
+    match be with
+    | .add _ _ =>
+      if k.isInt && !k.isNeg then (List.range k.num.natAbs).foldl (fun acc _ => distribute acc be) (.num Q.one)
+      else norm (.pow be k)
+    | _ => norm (.pow be k)
+
+partial def diffRaw (x : String) : Expr → Expr
+  | .num _ => .num Q.zero
+  | .sym s => if s == x then .num Q.one else .num Q.zero
+  | .add a b => .add (diffRaw x a) (diffRaw x b)
+  | .mul a b => .add (.mul (diffRaw x a) b) (.mul a (diffRaw x b))
+  | .pow b k => .mul (.mul (.num k) (.pow b (k - Q.one))) (diffRaw x b)
+  | .fn f a =>
+    let da := diffRaw x a
+    match f with
+    | "sin" => .mul (.fn "cos" a) da
+    | "cos" => .mul neg1 (.mul (.fn "sin" a) da)
+    | "tan" => .mul (.add (.num Q.one) (.pow (.fn "tan" a) (Q.ofNat 2))) da
+    | "exp" => .mul (.fn "exp" a) da
+    | "log" => .mul da (.pow a (Q.ofInt (-1)))
+    | _ => .num Q.zero
+
+/-- `d e / d x`. -/
+def diff (e : Expr) (x : String) : Expr := norm (diffRaw x (norm e))
+
+def diffN (e : Expr) (x : String) (k : Nat) : Expr := (List.range k).foldl (fun acc _ => diff acc x) e
+
+partial def subs (e : Expr) (x : String) (v : Expr) : Expr :=
+  norm (match e with
+    | .num q => .num q
+    | .sym s => if s == x then v else .sym s
+    | .add a b => .add (subs a x v) (subs b x v)
+    | .mul a b => .mul (subs a x v) (subs b x v)
+    | .pow b k => .pow (subs b x v) k
+    | .fn f a => .fn f (subs a x v))
+
+partial def evalf (env : String → Float) : Expr → Float
+  | .num q => q.toFloat
+  | .sym s => env s
+  | .add a b => evalf env a + evalf env b
+  | .mul a b => evalf env a * evalf env b
+  | .pow b k => Float.pow (evalf env b) k.toFloat
+  | .fn f a =>
+    let v := evalf env a
+    match f with
+    | "sin" => Float.sin v
+    | "cos" => Float.cos v
+    | "tan" => Float.sin v / Float.cos v
+    | "exp" => Float.exp v
+    | "log" => Float.log v
+    | _ => 0.0
+
+/-- `a = b` after expansion. -/
+def equals (a b : Expr) : Bool := match expand (.add a (.mul neg1 b)) with
+  | .num q => q.isZero
+  | _ => false
+
+/-- `a·x + b` with `a`, `b` free of `x`: `a`, if `e` has that form. -/
+def linearCoeff? (e : Expr) (x : String) : Option Expr :=
+  let d := diff e x
+  if freeOf x d && !equals d (.num Q.zero) then some d else none
+
+/-- The antiderivative of one term `c · Π fᵢ^kᵢ`. -/
+partial def integrateTerm (x : String) (c : Q) (fs : List (Expr × Q)) : Option Expr :=
+  let free := fs.filter (fun f => freeOf x f.1)
+  let dep := fs.filter (fun f => !freeOf x f.1)
+  let k := buildTerm c free
+  let res : Option Expr := match dep with
+    | [] => some (.sym x)
+    | [(b, p)] =>
+      match linearCoeff? b x with
+      | some a =>
+        match b with
+        | .fn "exp" arg => (linearCoeff? arg x).map (fun a => .mul (.fn "exp" arg) (.pow a (Q.ofInt (-1))))
+        | .fn "sin" arg => (linearCoeff? arg x).map (fun a => .mul neg1 (.mul (.fn "cos" arg) (.pow a (Q.ofInt (-1)))))
+        | .fn "cos" arg => (linearCoeff? arg x).map (fun a => .mul (.fn "sin" arg) (.pow a (Q.ofInt (-1))))
+        | _ =>
+          if p == Q.ofInt (-1) then some (.mul (.fn "log" b) (.pow a (Q.ofInt (-1))))
+          else some (.mul (.pow b (p + Q.one)) (.pow (.mul a (.num (p + Q.one))) (Q.ofInt (-1))))
+      | none =>
+        match b, p.isOne with
+        | .fn "exp" arg, true => (linearCoeff? arg x).map (fun a => .mul (.fn "exp" arg) (.pow a (Q.ofInt (-1))))
+        | .fn "sin" arg, true => (linearCoeff? arg x).map (fun a => .mul neg1 (.mul (.fn "cos" arg) (.pow a (Q.ofInt (-1)))))
+        | .fn "cos" arg, true => (linearCoeff? arg x).map (fun a => .mul (.fn "sin" arg) (.pow a (Q.ofInt (-1))))
+        | .fn "log" arg, true =>
+          (linearCoeff? arg x).map (fun a => .add (.mul (.mul arg (.fn "log" arg)) (.pow a (Q.ofInt (-1)))) (.mul neg1 (.sym x)))
+        | _, _ => none
+    | _ => none
+  res.map (fun r => norm (.mul k r))
+
+/-- `∫ e dx` (no constant), or `none` when no rule applies. -/
+partial def integrate (e : Expr) (x : String) : Option Expr :=
+  let try1 := fun (e : Expr) => (termsOf (norm e)).foldl (fun (acc : Option Expr) t =>
+    match acc, integrateTerm x t.1 t.2 with
+    | some s, some r => some (.add s r)
+    | _, _ => none) (some (Expr.num Q.zero))
+  match try1 e with
+  | some r => some (norm r)
+  | none => (try1 (expand e)).map norm
+
+/-- Coefficients `[c₀, c₁, …]` of a polynomial in `x` (after expansion), if it is one. -/
+def polyCoeffs (e : Expr) (x : String) : Option (Array Expr) :=
+  (termsOf (expand e)).foldl (fun (acc : Option (Array Expr)) t =>
+    match acc with
+    | none => none
+    | some cs =>
+      let xs := t.2.filter (fun f => !freeOf x f.1)
+      let rest := t.2.filter (fun f => freeOf x f.1)
+      let deg : Option Nat := match xs with
+        | [] => some 0
+        | [(.sym s, p)] => if s == x && p.isInt && !p.isNeg then some p.num.natAbs else none
+        | _ => none
+      match deg with
+      | none => none
+      | some d =>
+        let cs := if cs.size ≤ d then cs ++ Array.mkArray (d + 1 - cs.size) (.num Q.zero) else cs
+        some (cs.set! d (norm (.add (cs.getD d (.num Q.zero)) (buildTerm t.1 rest))))) (some Array.empty)
+
+/-- Solutions of `e = 0` for `x` (degree 1 or 2; real roots, sorted). -/
+def solve (e : Expr) (x : String) : List Expr :=
+  match polyCoeffs e x with
+  | none => []
+  | some cs =>
+    let cs := (cs.toList.reverse.dropWhile (fun c => equals c (.num Q.zero))).reverse.toArray
+    let c := fun (i : Nat) => cs.getD i (.num Q.zero)
+    if cs.size == 2 then [norm (.mul neg1 (.mul (c 0) (.pow (c 1) (Q.ofInt (-1)))))]
+    else if cs.size == 3 then
+      let disc := norm (.add (.pow (c 1) (Q.ofNat 2)) (.mul (.num (Q.ofInt (-4))) (.mul (c 2) (c 0))))
+      let isNegD : Bool := match disc with
+        | .num q => q.isNeg
+        | _ => false
+      if isNegD then [] else
+      let r := fun (s : Expr) => norm (.mul (.add (.mul neg1 (c 1)) (.mul s (.pow disc (Q.frac 1 2)))) (.pow (.mul (.n 2) (c 2)) (Q.ofInt (-1))))
+      let roots := if equals disc (.num Q.zero) then [r (.n 1)] else [r neg1, r (.n 1)]
+      roots.mergeSort (fun a b => evalf (fun _ => 1.0) a ≤ evalf (fun _ => 1.0) b)
+    else []
+
+/-- Gauss–Jordan over the rationals: the solution of linear equations `eᵢ = 0` in `xs`, if unique. -/
+def linsolve (es : List Expr) (xs : List String) : Option (List (String × Q)) :=
+  let nv := xs.length
+  let rowOf := fun (e : Expr) =>
+    let cs := xs.map (fun x => diff e x)
+    let c0 := xs.foldl (fun acc x => subs acc x (.num Q.zero)) e
+    (cs ++ [norm (.mul neg1 c0)]).map (fun c => match norm c with
+      | .num q => some q
+      | _ => none)
+  let rows := es.map rowOf
+  if rows.any (fun r => r.any (fun c => c.isNone)) then none else
+  let m0 : Array (Array Q) := (rows.map (fun r => (r.map (fun c => c.getD Q.zero)).toArray)).toArray
+  let r := (List.range nv).foldl (fun (acc : Option (Array (Array Q))) j =>
+    match acc with
+    | none => none
+    | some m =>
+      match (List.range m.size).find? (fun i => i ≥ j && !((m.getD i Array.empty).getD j Q.zero).isZero) with
+      | none => none
+      | some p =>
+        let m := (m.set! p (m.getD j Array.empty)).set! j (m.getD p Array.empty)
+        let pr := (m.getD j Array.empty).map (fun v => v / (m.getD j Array.empty).getD j Q.one)
+        some ((Array.range m.size).map (fun i =>
+          if i == j then pr else
+          let row := m.getD i Array.empty
+          let f := row.getD j Q.zero
+          (Array.range row.size).map (fun k => row.getD k Q.zero - f * pr.getD k Q.zero)))) (some m0)
+  r.map (fun m => (List.range nv).map (fun j => (xs.getD j "", (m.getD j Array.empty).getD nv Q.zero)))
+
+def factorial (k : Nat) : Nat := (List.range k).foldl (fun a i => a * (i + 1)) 1
+
+/-- The Taylor polynomial of `e` in `x` about `a` with the terms of degree `< k`. -/
+def series (e : Expr) (x : String) (a : Expr) (k : Nat) : Expr :=
+  norm ((List.range k).foldl (fun acc i =>
+    .add acc (.mul (.mul (subs (diffN e x i) x a) (.num (Q.frac 1 (factorial i)))) (.pow (.add (.sym x) (.mul neg1 a)) (Q.ofNat i))))
+    (.num Q.zero))
+
+/-- Numerator and denominator of a normalized expression (negative powers go below). -/
+def numDen (e : Expr) : Expr × Expr :=
+  match norm e with
+  | .add _ _ => (norm e, .num Q.one)
+  | e' =>
+    let (c, fs) := termOf e'
+    (buildTerm (Q.frac c.num 1) (fs.filter (fun f => !f.2.isNeg)),
+     buildTerm (Q.ofNat c.den) ((fs.filter (fun f => f.2.isNeg)).map (fun f => (f.1, -f.2))))
+
+/-- `lim_{x → a} e`: substitution, or l'Hôpital (up to `k` times) on a `0/0` quotient. -/
+def limitGo (x : String) (a : Expr) : Nat → Expr → Expr → Option Expr
+  | 0, _, _ => none
+  | k + 1, p, q =>
+    let pv := subs p x a
+    let qv := subs q x a
+    if !equals qv (.num Q.zero) then some (norm (.mul pv (.pow qv (Q.ofInt (-1)))))
+    else if equals pv (.num Q.zero) then limitGo x a k (diff p x) (diff q x)
+    else none
+
+def limit (e : Expr) (x : String) (a : Expr) : Option Expr :=
+  let (p, q) := numDen e
+  limitGo x a 6 p q
+
+/-! ## LaTeX (sympy's `latex`) -/
+
+mutual
+  partial def latex : Expr → String
+    | .num q => if q.den == 1 then q.str else (if q.isNeg then "- " else "") ++ "\\frac{" ++ toString q.num.natAbs ++ "}{" ++ toString q.den ++ "}"
+    | .sym s => s
+    | .fn "exp" a => "e^{" ++ latex a ++ "}"
+    | .fn f a => "\\" ++ f ++ "{\\left(" ++ latex a ++ " \\right)}"
+    | .add a b => latexSum (flatAdd (.add a b))
+    | e => latexTerm (termOf e)
+
+  partial def latexFactor (f : Expr × Q) : String :=
+    let b := if isAtom f.1 then latex f.1 else "\\left(" ++ latex f.1 ++ "\\right)"
+    if f.2.isOne then b
+    else if f.2 == Q.frac 1 2 then "\\sqrt{" ++ latex f.1 ++ "}"
+    else b ++ "^{" ++ (if f.2.isInt then f.2.str else "\\frac{" ++ (if f.2.isNeg then "-" else "") ++ toString f.2.num.natAbs ++ "}{" ++ toString f.2.den ++ "}") ++ "}"
+
+  partial def latexTerm (t : Q × List (Expr × Q)) : String :=
+    let c := t.1
+    let a := if c.isNeg then -c else c
+    let pos := t.2.filter (fun f => !f.2.isNeg)
+    let neg := (t.2.filter (fun f => f.2.isNeg)).map (fun f => (f.1, -f.2))
+    let numS := " ".intercalate ((if a.num.natAbs != 1 || pos.isEmpty then [toString a.num.natAbs] else []) ++ pos.map latexFactor)
+    let denP := (if a.den != 1 then [toString a.den] else []) ++ neg.map latexFactor
+    (if c.isNeg then "- " else "") ++ (if denP.isEmpty then numS else "\\frac{" ++ numS ++ "}{" ++ " ".intercalate denP ++ "}")
+
+  partial def latexSum : List Expr → String
+    | [] => "0"
+    | t :: ts => ts.foldl (fun acc e =>
+        let (c, fs) := termOf e
+        if c.isNeg then acc ++ " - " ++ latexTerm (-c, fs) else acc ++ " + " ++ latexTerm (c, fs)) (latexTerm (termOf t))
+end
+
+end Expr
+
+end Leeai.Sym

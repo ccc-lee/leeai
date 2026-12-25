@@ -1,0 +1,74 @@
+/-! Exact rationals for symbolic computation: `num / den` in lowest terms with `den > 0`. -/
+import Std.Int
+
+namespace Leeai.Sym
+
+structure Q where
+  num : Int
+  den : Nat
+
+instance : Inhabited Q := ⟨⟨0, 1⟩⟩
+
+namespace Q
+
+def isNegI (i : Int) : Bool := Int.negPart i > 0
+
+def frac (n : Int) (d : Nat) : Q :=
+  if d == 0 then ⟨0, 1⟩ else
+  let g := Nat.gcd n.natAbs d
+  let g := if g == 0 then 1 else g
+  ⟨Int.divNat n g, d / g⟩
+
+def ofNat (n : Nat) : Q := ⟨Int.ofNat n, 1⟩
+def ofInt (n : Int) : Q := ⟨n, 1⟩
+def zero : Q := ofNat 0
+def one : Q := ofNat 1
+
+def add (a b : Q) : Q := frac (a.num * Int.ofNat b.den + b.num * Int.ofNat a.den) (a.den * b.den)
+def neg (a : Q) : Q := ⟨-a.num, a.den⟩
+def sub (a b : Q) : Q := add a (neg b)
+def mul (a b : Q) : Q := frac (a.num * b.num) (a.den * b.den)
+def inv (a : Q) : Q :=
+  if isNegI a.num then frac (-(Int.ofNat a.den)) a.num.natAbs else frac (Int.ofNat a.den) a.num.natAbs
+def div (a b : Q) : Q := mul a (inv b)
+
+instance : Add Q := ⟨add⟩
+instance : Sub Q := ⟨sub⟩
+instance : Mul Q := ⟨mul⟩
+instance : Div Q := ⟨div⟩
+instance : Neg Q := ⟨neg⟩
+instance : BEq Q := ⟨fun a b => a.num == b.num && a.den == b.den⟩
+
+def isZero (a : Q) : Bool := a.num.natAbs == 0
+def isOne (a : Q) : Bool := a == one
+def isNeg (a : Q) : Bool := isNegI a.num
+def isInt (a : Q) : Bool := a.den == 1
+def lt (a b : Q) : Bool := isNeg (sub a b)
+
+/-- `a ^ k` for an integer exponent `k` (`a ≠ 0` when `k < 0`). -/
+def powNat (a : Q) (k : Nat) : Q := (List.range k).foldl (fun acc _ => mul acc a) one
+def powInt (a : Q) (k : Q) : Q :=
+  if isNeg k then inv (powNat a k.num.natAbs) else powNat a k.num.natAbs
+
+def toFloat (a : Q) : Float :=
+  let m := a.num.natAbs.toFloat / a.den.toFloat
+  if isNeg a then -m else m
+
+def str (a : Q) : String :=
+  let s := if isNeg a then "-" else ""
+  if a.den == 1 then s ++ toString a.num.natAbs else s ++ toString a.num.natAbs ++ "/" ++ toString a.den
+
+/-- The exact square root of a non-negative rational square, if it is one. -/
+def isqrt (n : Nat) : Nat :=
+  let r := (Float.sqrt n.toFloat).round.toNat
+  ([r - 1, r, r + 1].find? (fun k => k * k == n)).getD r
+
+def sqrt? (a : Q) : Option Q :=
+  if isNeg a then none else
+  let p := isqrt a.num.natAbs
+  let q := isqrt a.den
+  if p * p == a.num.natAbs && q * q == a.den then some (frac (Int.ofNat p) q) else none
+
+end Q
+
+end Leeai.Sym
