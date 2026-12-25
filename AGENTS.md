@@ -22,6 +22,10 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `dense` constants, printing results as i64 bits), `Mlir.run`/`maxDiff` (mlir-opt + mlir-runner from
   `LEEAI_MLIR_BIN`, default `/opt/homebrew/opt/llvm/bin`, LLVM 22). A new op needs a `nodeLines` case and a line in
   `tests/mlir.lee`. Every SSA name inside a node starts with `%n{i}`: give each helper its own suffix.
+  `gradNodes loss wrt` (Autograd) appends the backward pass as IR (with the `…Back` ops; `tests/gradir.lee`).
+  `MlirTrain.lee`: `Mlir.train` compiles a whole training run (batches from an `IntData`, forward, backward, the
+  optimizer, an `scf.for` over the steps) to one program; `Mlir.forward` evaluates a model through MLIR. Trace for
+  compiling on `Store.recordTape` (nodes only, no values computed).
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
@@ -55,4 +59,5 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `throw`: use `die`.
 - Interpolated strings: no string literals inside `{…}` (use a helper), `\{` fails after some interpolations
   (use `{lb}`); no local functions `let f (x : T) := …` (write `let f := fun (x : T) => …`).
+- Long strings: never build them with `++`/`intercalate` (each append copies: quadratic); use `Mlir.joinA`.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

@@ -1,0 +1,227 @@
+/-! A whole training run as one MLIR program.
+
+`Mlir.train` traces one training step of a model (its loss, then the
+backward pass as IR with `gradNodes`) on a store's tape and emits:
+
+- `@graph(params…, x, y) -> (loss, grads…)`: the step's forward and
+  backward computation (other constants of the tape inlined);
+- `@main`: the dataset as integer `dense` constants, the batch order and
+  the learning rate of every step, and an `scf.for` over the steps that
+  carries the parameters and the optimizer state (SGD with momentum, or
+  Adam/AdamW), gathers each mini-batch (features scaled, labels one-hot),
+  calls `@graph` and updates the parameters; then it prints every step's
+  loss and the final parameters as 64-bit patterns.
+
+The result is read back into the store. -/
+import Leeai.Mlir
+import Leeai.Optim
+
+namespace Leeai
+
+/-- The mean cross-entropy of logits `[n, c]` against one-hot targets (a
+data tensor, so a compiled step can take the labels as input). -/
+def crossEntropyOneHot {n c : Nat} (logits : V [n, c]) (y : V [n, c]) : G (V []) := do
+  let l ← V.logSoftmax logits
+  let p ← V.mul l y
+  let s ← V.sum p
+  V.scale (-1.0 / n.toFloat) s
+
+/-- A classification dataset of `n` examples of `d` integer features
+(divided by `scale` when used) and labels below `classes`. -/
+structure IntData where
+  n : Nat
+  d : Nat
+  xs : Array Nat
+  scale : Float
+  ys : Array Nat
+  classes : Nat
+
+/-- A dataset whose features are multiples of `1 / scale` (MNIST: 255). -/
+def IntData.ofDataset {n d : Nat} (ds : Dataset n d) (scale : Float) (classes : Nat) : IntData :=
+  ⟨n, d, ds.x.data.map (fun x => (Float.round (x * scale)).toNat), scale, ds.y.data, classes⟩
+
+namespace Mlir
+
+/-- `@graph`: the nodes `outs` as a function of the nodes `args`; every
+other leaf or constant is inlined. -/
+def graphFunc (tp : Tape) (args outs : List Nat) : List String :=
+  let shape := fun (i : Nat) => (tp.nodes.getD i default).shape
+  let sig := ", ".intercalate (args.map (fun i => s!"%n{i}: {ty (shape i)}"))
+  let rty := ", ".intercalate (outs.map (fun i => ty (shape i)))
+  let maxOut := outs.foldl Nat.max 0
+  let consts := (inputs tp).filter (fun i => !(args.contains i) && i ≤ maxOut) |>.map (fun i =>
+    s!"  %n{i} = arith.constant {denseLit (shape i) (tp.vals.getD i Array.empty)} : {ty (shape i)}")
+  let body := (List.range (maxOut + 1)).foldl (fun acc i => acc ++ nodeLines tp i) []
+  [s!"func.func @graph({sig}) -> ({rty}) {lb}"] ++ consts ++ body ++
+    ["  return " ++ ", ".intercalate (outs.map (fun i => s!"%n{i}")) ++ " : " ++ rty, "}"]
+
+def intDense (ty : String) (xs : Array Nat) : String :=
+  "dense<[" ++ joinA ", " (xs.map toString) ++ s!"]> : {ty}"
+
+def floatDense (xs : List Float) : String :=
+  "dense<[" ++ joinA ", " (xs.toArray.map lit) ++ s!"]> : tensor<{xs.length}xf64>"
+
+/-- `%{dst} = f(ins…)` elementwise over shape `s`, with scalar values
+captured from the loop. -/
+def ew (dst : String) (s : Shape) (ins : List String) (f : List String → List String × String) : List String :=
+  let r := s.length
+  generic dst s (idMap r) (List.replicate r "parallel") (ins.map (fun v => (v, ty s, idMap r))) none f
+
+/-- The update of one parameter `p` with gradient `g` and moments `m`, `v`,
+into `%{q}_p`, `%{q}_m`, `%{q}_v`. `lr`, `c1`, `c2` are scalars in scope. -/
+def updateLines (method : Method) (q : String) (s : Shape) (p g m v : String) : List String :=
+  match method with
+  | .sgd μ wd =>
+    ew s!"{q}_g" s [p, g] (fun a => ([s!"%{q}gk = arith.constant {lit wd} : f64", s!"%{q}gw = arith.mulf %{q}gk, {ai a 0} : f64",
+      s!"%{q}gs = arith.addf {ai a 1}, %{q}gw : f64"], s!"%{q}gs")) ++
+    ew s!"{q}_m" s [m, s!"%{q}_g"] (fun a => ([s!"%{q}mk = arith.constant {lit μ} : f64", s!"%{q}mm = arith.mulf %{q}mk, {ai a 0} : f64",
+      s!"%{q}ms = arith.addf %{q}mm, {ai a 1} : f64"], s!"%{q}ms")) ++
+    ew s!"{q}_p" s [p, s!"%{q}_m"] (fun a => ([s!"%{q}pl = arith.mulf %lr, {ai a 1} : f64",
+      s!"%{q}ps = arith.subf {ai a 0}, %{q}pl : f64"], s!"%{q}ps")) ++
+    [s!"  %{q}_v = tensor.cast {v} : {ty s} to {ty s}"]
+  | .adam b1 b2 eps wd dec =>
+    let wg := if dec then 0.0 else wd
+    let wp := if dec then wd else 0.0
+    ew s!"{q}_g" s [p, g] (fun a => ([s!"%{q}gk = arith.constant {lit wg} : f64", s!"%{q}gw = arith.mulf %{q}gk, {ai a 0} : f64",
+      s!"%{q}gs = arith.addf {ai a 1}, %{q}gw : f64"], s!"%{q}gs")) ++
+    ew s!"{q}_m" s [m, s!"%{q}_g"] (fun a => ([s!"%{q}mb = arith.constant {lit b1} : f64", s!"%{q}m1 = arith.constant {lit (1.0 - b1)} : f64",
+      s!"%{q}mx = arith.mulf %{q}mb, {ai a 0} : f64", s!"%{q}my = arith.mulf %{q}m1, {ai a 1} : f64",
+      s!"%{q}ms = arith.addf %{q}mx, %{q}my : f64"], s!"%{q}ms")) ++
+    ew s!"{q}_v" s [v, s!"%{q}_g"] (fun a => ([s!"%{q}vb = arith.constant {lit b2} : f64", s!"%{q}v1 = arith.constant {lit (1.0 - b2)} : f64",
+      s!"%{q}vx = arith.mulf %{q}vb, {ai a 0} : f64", s!"%{q}gg = arith.mulf {ai a 1}, {ai a 1} : f64",
+      s!"%{q}vy = arith.mulf %{q}v1, %{q}gg : f64", s!"%{q}vs = arith.addf %{q}vx, %{q}vy : f64"], s!"%{q}vs")) ++
+    ew s!"{q}_p" s [p, s!"%{q}_m", s!"%{q}_v"] (fun a => (
+      [s!"%{q}e = arith.constant {lit eps} : f64", s!"%{q}w = arith.constant {lit wp} : f64",
+       s!"%{q}mh = arith.divf {ai a 1}, %c1 : f64", s!"%{q}vh = arith.divf {ai a 2}, %c2 : f64",
+       s!"%{q}sq = math.sqrt %{q}vh : f64", s!"%{q}de = arith.addf %{q}sq, %{q}e : f64",
+       s!"%{q}st = arith.divf %{q}mh, %{q}de : f64", s!"%{q}lst = arith.mulf %lr, %{q}st : f64",
+       s!"%{q}p1 = arith.subf {ai a 0}, %{q}lst : f64",
+       s!"%{q}wd = arith.mulf %{q}w, %{q}p1 : f64", s!"%{q}lwd = arith.mulf %lr, %{q}wd : f64", s!"%{q}p2 = arith.subf %{q}p1, %{q}lwd : f64"], s!"%{q}p2"))
+
+/-- The training program. `nP` parameters (nodes `0 … nP-1`), data nodes
+`xN : [b, d]` and `yN : [b, c]`, the loss and the gradients. -/
+def emitTrain (tp : Tape) (nP xN yN loss : Nat) (grads : List Nat) (data : IntData) (b : Nat)
+    (order : Array Nat) (lrs : List Float) (method : Method) : String :=
+  let shape := fun (i : Nat) => (tp.nodes.getD i default).shape
+  let ps := List.range nP
+  let steps := lrs.length
+  let xT := s!"tensor<{data.n * data.d}xi32>"
+  let sx := shape xN
+  let sy := shape yN
+  let bs : Float × Float := match method with
+    | .adam b1 b2 _ _ _ => (b1, b2)
+    | .sgd _ _ => (0.0, 0.0)
+  let b1 := bs.1
+  let b2 := bs.2
+  let pty := ps.map (fun i => ty (shape i))
+  let carried := ps.map (fun i => s!"%P{i}") ++ ps.map (fun i => s!"%M{i}") ++ ps.map (fun i => s!"%V{i}") ++ ["%L"]
+  let carriedTy := pty ++ pty ++ pty ++ [s!"tensor<{steps}xf64>"]
+  let init := ps.map (fun i => s!"%n{i}") ++ ps.map (fun i => s!"%z{i}") ++ ps.map (fun i => s!"%z{i}") ++ ["%L0"]
+  let yDense := intDense s!"tensor<{data.n}xindex>" data.ys
+  let oDense := intDense s!"tensor<{order.size}xindex>" order
+  let gty := ", ".intercalate ((ty []) :: ps.map (fun i => ty (shape i)))
+  let header :=
+    ["func.func private @printI64(i64)", "func.func private @printNewline()", "func.func @main() {"] ++
+    ps.map (fun i => s!"  %n{i} = arith.constant {denseLit (shape i) (tp.vals.getD i Array.empty)} : {ty (shape i)}") ++
+    ps.foldl (fun acc i => acc ++ [s!"  %z{i}e = tensor.empty() : {ty (shape i)}", s!"  %z{i}c = arith.constant 0.0 : f64",
+      s!"  %z{i} = linalg.fill ins(%z{i}c : f64) outs(%z{i}e : {ty (shape i)}) -> {ty (shape i)}"]) [] ++
+    [s!"  %X = arith.constant {intDense xT data.xs}",
+     s!"  %Y = arith.constant {yDense}",
+     s!"  %O = arith.constant {oDense}",
+     s!"  %R = arith.constant {floatDense lrs}",
+     s!"  %L0e = tensor.empty() : tensor<{steps}xf64>", "  %L0z = arith.constant 0.0 : f64",
+     s!"  %L0 = linalg.fill ins(%L0z : f64) outs(%L0e : tensor<{steps}xf64>) -> tensor<{steps}xf64>",
+     "  %s0 = arith.constant 0 : index", s!"  %s1 = arith.constant 1 : index", s!"  %sN = arith.constant {steps} : index",
+     s!"  %bB = arith.constant {b} : index",
+     "  " ++ ", ".intercalate (carried.map (fun c => c ++ "o")) ++ " = scf.for %t = %s0 to %sN step %s1 iter_args(" ++
+       ", ".intercalate ((carried.zip init).map (fun (p : String × String) => p.1 ++ " = " ++ p.2)) ++ ") -> (" ++
+       ", ".intercalate carriedTy ++ ") {"]
+  let batch :=
+    [s!"    %base = arith.muli %t, %bB : index",
+     s!"    %xe = tensor.empty() : {ty sx}",
+     s!"    %xb = linalg.generic {lb}indexing_maps = [{idMap 2}], iterator_types = {par2}} outs(%xe : {ty sx}) {lb}",
+     "    ^bb0(%xo: f64):",
+     "      %xr = linalg.index 0 : index", "      %xc = linalg.index 1 : index",
+     "      %xk = arith.addi %base, %xr : index",
+     s!"      %xi = tensor.extract %O[%xk] : tensor<{order.size}xindex>",
+     s!"      %xD = arith.constant {data.d} : index",
+     "      %xid = arith.muli %xi, %xD : index",
+     "      %xj = arith.addi %xid, %xc : index",
+     s!"      %xv = tensor.extract %X[%xj] : {xT}",
+     "      %xf = arith.sitofp %xv : i32 to f64",
+     s!"      %xs = arith.constant {lit data.scale} : f64",
+     "      %xy = arith.divf %xf, %xs : f64",
+     "      linalg.yield %xy : f64",
+     s!"    } -> {ty sx}",
+     s!"    %ye = tensor.empty() : {ty sy}",
+     s!"    %yb = linalg.generic {lb}indexing_maps = [{idMap 2}], iterator_types = {par2}} outs(%ye : {ty sy}) {lb}",
+     "    ^bb0(%yo: f64):",
+     "      %yr = linalg.index 0 : index", "      %yc = linalg.index 1 : index",
+     "      %yk = arith.addi %base, %yr : index",
+     s!"      %yi = tensor.extract %O[%yk] : tensor<{order.size}xindex>",
+     s!"      %yl = tensor.extract %Y[%yi] : tensor<{data.n}xindex>",
+     "      %yq = arith.cmpi eq, %yl, %yc : index",
+     "      %y1 = arith.constant 1.0 : f64", "      %y0 = arith.constant 0.0 : f64",
+     "      %yv = arith.select %yq, %y1, %y0 : f64",
+     "      linalg.yield %yv : f64",
+     s!"    } -> {ty sy}"]
+  let call :=
+    ["    %loss, " ++ ", ".intercalate (ps.map (fun i => s!"%G{i}")) ++ " = func.call @graph(" ++
+       ", ".intercalate (ps.map (fun i => s!"%P{i}") ++ ["%xb", "%yb"]) ++ ") : (" ++
+       ", ".intercalate (pty ++ [ty sx, ty sy]) ++ s!") -> ({gty})",
+     s!"    %lr = tensor.extract %R[%t] : tensor<{steps}xf64>",
+     "    %ti = arith.index_cast %t : index to i64", "    %t1i = arith.addi %ti, %one64 : i64",
+     "    %tf = arith.sitofp %t1i : i64 to f64",
+     "    %fone = arith.constant 1.0 : f64",
+     s!"    %b1 = arith.constant {lit b1} : f64", s!"    %b2 = arith.constant {lit b2} : f64",
+     "    %b1t = math.powf %b1, %tf : f64", "    %b2t = math.powf %b2, %tf : f64",
+     "    %c1 = arith.subf %fone, %b1t : f64", "    %c2 = arith.subf %fone, %b2t : f64",
+     "    %lv = tensor.extract %loss[] : tensor<f64>",
+     s!"    %Ln = tensor.insert %lv into %L[%t] : tensor<{steps}xf64>"]
+  let updates := ps.foldl (fun acc i =>
+    acc ++ (updateLines method s!"u{i}" (shape i) s!"%P{i}" s!"%G{i}" s!"%M{i}" s!"%V{i}").map (fun l => "  " ++ l)) []
+  let yield := ["    scf.yield " ++ ", ".intercalate (ps.map (fun i => s!"%u{i}_p") ++ ps.map (fun i => s!"%u{i}_m") ++
+      ps.map (fun i => s!"%u{i}_v") ++ ["%Ln"]) ++ " : " ++ ", ".intercalate carriedTy, "  }"]
+  let prints := printLines "%Lo" [steps] 0 ++
+    ps.foldl (fun acc i => acc ++ printLines s!"%P{i}o" (shape i) (i + 1)) []
+  let graph := graphFunc tp (ps ++ [xN, yN]) (loss :: grads)
+  joinA "\n" (graph ++ header ++ ["    %one64 = arith.constant 1 : i64"] ++ batch ++ call ++ updates ++ yield ++
+    prints ++ ["  return", "}"]).toArray ++ "\n"
+
+/-- Train a model on the store's parameters for `steps` mini-batches of
+`b` examples (shuffled each epoch with `g`), compiled with MLIR. `f x y`
+is the loss of a batch (`y` one-hot). Returns the trained store and every
+step's loss. -/
+def train {d c : Nat} (st : Store) (b : Nat) (data : IntData) (f : V [b, d] → V [b, c] → G (V []))
+    (epochs : Nat) (schedule : Schedule) (method : Method) (g : Rng) (base : String) :
+    IO (Store × Array Float) := do
+  let ((l, xN, yN, gs), tp) := (do
+    let x ← V.const (Tensor.zeros [b, d])
+    let y ← V.const (Tensor.zeros [b, c])
+    let l ← f x y
+    let gs ← gradNodes l (List.range st.size)
+    return (l, x.id, y.id, gs)) st.recordTape
+  -- the order of the examples: one shuffled permutation per epoch, full batches only
+  let per := data.n / b
+  let (order, _) := (List.range epochs).foldl (fun (acc : Array Nat × Rng) _ =>
+    let (p, g') := Rng.perm data.n acc.2
+    (acc.1 ++ p.extract 0 (per * b), g')) (Array.empty, g)
+  let steps := epochs * per
+  let lrs := (List.range steps).map schedule
+  let src := emitTrain tp st.size xN yN l.id gs data b order lrs method
+  let out ← runModule src base
+  let losses := out.extract 0 steps
+  let (vals, _) := (List.range st.size).foldl (fun (acc : Array (Array Float) × Nat) k =>
+    let n := (st.vals.getD k Array.empty).size
+    (acc.1.push (out.extract acc.2 (acc.2 + n)), acc.2 + n)) (Array.empty, steps)
+  return ({ st with vals := vals }, losses)
+
+/-- `f` evaluated on the store's parameters, compiled with MLIR. -/
+def forward {s : Shape} (st : Store) (f : G (V s)) (base : String) : IO (Tensor s) := do
+  let (v, tp) := f st.recordTape
+  let rs ← run tp [v.id] base
+  return Tensor.ofArray s (rs.headD Array.empty)
+
+end Mlir
+
+end Leeai

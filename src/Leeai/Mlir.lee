@@ -15,6 +15,14 @@ namespace Leeai
 
 namespace Mlir
 
+/-- `xs` joined by `sep`, in linear time (appending to a long string copies
+it, so long joins go through one list of characters). -/
+def joinA (sep : String) (xs : Array String) : String :=
+  let sl := sep.toList
+  match xs.toList with
+  | [] => ""
+  | x :: rest => String.mk (x.toList ++ rest.foldr (fun y acc => sl ++ y.toList ++ acc) [])
+
 /-- A float as an MLIR literal (always with a decimal point). -/
 def lit (x : Float) : String :=
   if x.isNaN then "0x7FF8000000000000"
@@ -174,7 +182,7 @@ def softmaxLines (res : String) (s : Shape) (x : String) (logs : Bool) : List St
     withLast res s s!"%{res}Se" s!"%{res}Sz" (fun p a z => ([s!"%{p}_o = arith.divf {a}, {z} : f64"], s!"%{p}_o")))
 
 def idxConst (res : String) (ix : Array Nat) : String :=
-  s!"  %{res} = arith.constant dense<[" ++ ", ".intercalate (ix.toList.map toString) ++ s!"]> : {ity ix.size}"
+  s!"  %{res} = arith.constant dense<[" ++ joinA ", " (ix.map toString) ++ s!"]> : {ity ix.size}"
 
 def dimsTxt (s : Shape) : String := "[" ++ ", ".intercalate (s.map toString) ++ "]"
 
@@ -458,13 +466,13 @@ def inputs (tp : Tape) : List Nat :=
 def nestedLit (a : Array Float) : Shape → Nat → String × Nat
   | [], k => (lit (a.getD k 0.0), k + 1)
   | n :: ds, k => Id.run do
-    let mut parts : List String := []
+    let mut parts : Array String := Array.empty
     let mut k := k
     for _ in List.range n do
       let (str, k') := nestedLit a ds k
-      parts := parts ++ [str]
+      parts := parts.push str
       k := k'
-    return ("[" ++ ", ".intercalate parts ++ "]", k)
+    return ("[" ++ joinA ", " parts ++ "]", k)
 
 def denseLit (s : Shape) (a : Array Float) : String := "dense<" ++ (nestedLit a s 0).1 ++ ">"
 
@@ -505,7 +513,7 @@ def emit (tp : Tape) (outs : List Nat) : String :=
   let prints := outs.enum.foldl (fun acc (p : Nat × Nat) => acc ++ printLines s!"%r{p.1}" (shape p.2) p.1) []
   let main := ["func.func private @printI64(i64)", "func.func private @printNewline()",
     "func.func @main() {"] ++ consts ++ [call] ++ prints ++ ["  return", "}"]
-  "\n".intercalate (graph ++ main) ++ "\n"
+  joinA "\n" (graph ++ main).toArray ++ "\n"
 
 /-- The directory of `mlir-opt` and `mlir-runner`. -/
 def binDir : IO String := do
@@ -517,7 +525,7 @@ def libDir : IO String := do
 
 /-- The lowering from tensors to LLVM. -/
 def pipeline : List String :=
-  ["--one-shot-bufferize=bufferize-function-boundaries=true", "--convert-linalg-to-loops",
+  ["--one-shot-bufferize=bufferize-function-boundaries=true allow-return-allocs-from-loops=true", "--convert-linalg-to-loops",
    "--buffer-deallocation-pipeline", "--expand-strided-metadata", "--lower-affine", "--convert-scf-to-cf",
    "--convert-math-to-llvm", "--convert-math-to-libm", "--convert-arith-to-llvm", "--finalize-memref-to-llvm",
    "--convert-func-to-llvm", "--convert-cf-to-llvm", "--reconcile-unrealized-casts"]
@@ -535,7 +543,7 @@ def runModule (src base : String) : IO (Array Float) := do
   | .ok _ => pure ()
   | .error e => die (toString e)
   let _ ← runCmd (bin ++ "/mlir-opt") ([base ++ ".mlir"] ++ pipeline ++ ["-o", base ++ ".ll.mlir"])
-  let out ← runCmd (bin ++ "/mlir-runner") [base ++ ".ll.mlir", "-e", "main", "-entry-point-result=void",
+  let out ← runCmd (bin ++ "/mlir-runner") [base ++ ".ll.mlir", "-O3", "-e", "main", "-entry-point-result=void",
     s!"-shared-libs={lib}/libmlir_runner_utils.dylib,{lib}/libmlir_c_runner_utils.dylib"]
   return (out.lines.filter (fun l => !l.trim.isEmpty)).toArray.map (fun l => Float.ofBits (bitsOf l.trim))
 

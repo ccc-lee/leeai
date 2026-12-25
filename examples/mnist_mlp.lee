@@ -1,5 +1,5 @@
 -- needs: data/mnist (scripts/get-mnist.sh)
--- leeai: slow (about 6 minutes natively until the MLIR backend; run with ./test.sh --all)
+-- leeai: slow (about 6 minutes natively; mnist_mlir.lee trains the same network through MLIR in seconds)
 -- A 784-64-10 ReLU network on 2000 MNIST training images (batches of 50, Adam, 4 epochs);
 -- accuracy on 1000 test images.
 import Leeai

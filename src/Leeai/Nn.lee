@@ -33,7 +33,10 @@ def P.get {s : Shape} (p : P s) (st : Store) : Tensor s := Tensor.ofArray s (st.
 
 /-- A tape holding every parameter as a leaf (node `k` = parameter `k`). -/
 def Store.tape (st : Store) : Tape :=
-  ⟨(st.shapes.map (fun s => (⟨.leaf, [], s⟩ : Node))), st.vals⟩
+  ⟨(st.shapes.map (fun s => (⟨.leaf, [], s⟩ : Node))), st.vals, false⟩
+
+/-- `st.tape` that only records nodes (for compiling). -/
+def Store.recordTape (st : Store) : Tape := { st.tape with recordOnly := true }
 
 /-- Building a model: adds parameters to a store, drawing from a generator. -/
 abbrev Init (α : Type) : Type := Store × Rng → α × (Store × Rng)

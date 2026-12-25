@@ -36,7 +36,7 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 | v0.7 | C／CPU 後端：熱點（matmul、conv、逐項）改由 C 核心執行，結果與 Lee 直譯器相同（浮點容許誤差）；基準測試（等 lee-requests #1–#3；MLIR 先行） | ⏸ |
 | v0.8 | 資料：IDX（MNIST）讀取、資料集與 batch、隨機打亂；safetensors 讀寫（F32／F64／F16／BF16，F32 就近捨入）；`scripts/get-mnist.sh`；`examples/mnist_mlp.lee`（784-64-10，2000 張訓練，測試準確率 85%） | ✅ |
 | v0.9 | MLIR 後端 I（提前，使用者要求；本機已有 Homebrew LLVM 22 的 `mlir-opt`／`mlir-runner`）：IR 的前向圖降到 `linalg`／`tensor`／`arith`／`math`，經 LLVM 跑在 CPU；結果與 Lee 直譯器比對（`Leeai.Mlir`：所有 IR 運算，含 conv／pool（`linalg.conv_2d_nchw_fchw`、`pooling_nchw_*`）與 softmax；輸出以 `arith.bitcast` 印成 64 位元，`tests/mlir.lee` 誤差 < 1e-12） | ✅ |
-| v0.10 | MLIR 後端 II：反向傳播也成為 IR（符號式 VJP 產生節點），整個訓練步驟（前向、反向、最佳化器）編譯成一個 MLIR 函數；MNIST MLP 的訓練改走 MLIR，與直譯器結果相同；基準測試 | ⬜ |
+| v0.10 | MLIR 後端 II：反向傳播也成為 IR（`gradNodes` 以既有運算加上 `…Back` 運算產生梯度節點，`tests/gradir.lee` 與 `backward` 完全相同，`tests/mlir.lee` 編譯後也相同）；整個訓練（取批次、前向、反向、SGD／Adam／AdamW 更新）編譯成一個帶 `scf.for` 的 MLIR 程式（`Leeai.Mlir.train`，`tests/mlirtrain.lee` 每步損失與最終參數與 Lee 迴圈相同）；`examples/mnist_mlir.lee`：與 `mnist_mlp.lee` 相同的每個 epoch 損失（1.393、0.519、0.363、0.288）與測試準確率 0.853，總時間 7 秒（直譯器原生 384 秒，約 55 倍；其中 mlir-runner `-O3` 約 1.2 秒） | ✅ |
 | v0.11 | CNN：Conv2d（stride、padding）、MaxPool／AvgPool、Flatten；LeNet 在 MNIST 上收斂（走 MLIR） | ⬜ |
 | v0.12 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |
 | v0.13 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
@@ -56,5 +56,6 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 | 2026-12-25 | leeai 成立，接手 Lee roadmap1.x 原 v1.10、v1.11 與 M13 的 AI 工作；Lee 的 `Std.Tensor`、`Std.TensorAD`、`Std.AD`、`Std.Nn` 留在 Lee 當範例 |
 | 2026-12-25 | 張量用 `Array Float` 連續儲存、形狀只在型別（不在執行時期另存）；元素個數的不變量由建構函數維持（`Tensor.mk` 只在本模組使用） |
 | 2026-12-25 | MLIR 後端提前到 v0.9–v0.10（使用者要求「記得要支援 MLIR」）：本機已有 MLIR，不必安裝；它同時解決純 Lee 計算太慢的問題，C 核心（v0.7）改為等 Lee 的 FFI 需求 |
+| 2026-12-25 | v0.10：資料以整數 `dense` 常數嵌入 MLIR 程式、每步的批次順序與學習率也是常數，訓練迴圈整個在 MLIR 裡跑，Lee 只負責產生程式與讀回結果；追蹤改用只記錄節點的 tape（`Tape.recordOnly`），不在直譯器裡計算 |
 | 2026-12-25 | 改用發佈版 lee 1.3.0（PATH 上）測試；它沒有二進位檔 I/O，以 `xxd` 繞過 |
 | 2026-12-25 | 自動微分先用追蹤式 tape（`G` monad）而不是編譯器轉換：不必改 Lee，tape 本身就是後端要編譯的 IR |

@@ -1,0 +1,34 @@
+-- needs: data/mnist (scripts/get-mnist.sh)
+-- The MNIST MLP of mnist_mlp.lee (784-64-10 ReLU, 2000 images, batches of 50, Adam 2e-3, 4 epochs, the same
+-- initialization and batch order), with the whole training run, and the test, compiled with MLIR.
+import Leeai
+open Leeai
+
+structure Net where
+  l1 : Linear 784 64
+  l2 : Linear 64 10
+
+def Net.init : Init Net := do
+  let l1 ← Linear.init 784 64
+  let l2 ← Linear.init 64 10
+  return ⟨l1, l2⟩
+
+def Net.apply {n : Nat} (m : Net) (x : V [n, 784]) : G (V [n, 10]) := do
+  let h ← V.relu (← m.l1.apply x)
+  m.l2.apply h
+
+def main : IO Unit := do
+  let train ← Dataset.mnist "data/mnist/train-images-idx3-ubyte" "data/mnist/train-labels-idx1-ubyte" 2000
+  let test ← Dataset.mnist "data/mnist/t10k-images-idx3-ubyte" "data/mnist/t10k-labels-idx1-ubyte" 1000
+  let (m, st) := Net.init.run 0
+  let (st, ls) ← Mlir.train st 50 (IntData.ofDataset train 255.0 10)
+    (fun x y => do crossEntropyOneHot (← m.apply x) y) 4 (Schedule.constant 2e-3) Method.adamDefault (Rng.seed 1)
+    "build/mnist_mlir"
+  let losses := (List.range 4).map (fun e => (ls.extract (e * 40) (e * 40 + 40)).foldl (· + ·) 0.0 / 40.0)
+  let logits ← Mlir.forward st (do m.apply (← V.const test.x)) "build/mnist_mlir_test"
+  let acc := accuracy logits test.y
+  IO.eprintln s!"epoch losses {losses.map (fmt · 3)}, test accuracy {fmt acc 3}"
+  IO.println s!"loss falls every epoch: {(losses.zip (losses.drop 1)).all (fun p => Float.lt p.2 p.1)}"
+  IO.println s!"test accuracy ≥ 85%: {decide (0.85 ≤ acc)}"
+-- expect: loss falls every epoch: true
+-- expect: test accuracy ≥ 85%: true

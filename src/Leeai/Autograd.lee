@@ -13,8 +13,11 @@ instance : Inhabited Node := ⟨⟨.leaf, [], []⟩⟩
 structure Tape where
   nodes : Array Node
   vals : Array (Array Float)
+  /-- Only record the nodes: computed values are left empty (for a tape
+  that a backend will compile). -/
+  recordOnly : Bool
 
-def Tape.empty : Tape := ⟨Array.empty, Array.empty⟩
+def Tape.empty : Tape := ⟨Array.empty, Array.empty, false⟩
 
 /-- A computation that records nodes on a tape. -/
 abbrev G (α : Type) : Type := Tape → α × Tape
@@ -40,8 +43,8 @@ def G.push (op : Op) (args : List Nat) (s : Shape) (given : Option (Array Float)
   let xs := args.map (fun a => tp.vals.getD a Array.empty)
   let v := match given with
     | some a => a
-    | none => op.eval s shs xs
-  (tp.nodes.size, ⟨tp.nodes.push ⟨op, args, s⟩, tp.vals.push v⟩)
+    | none => if tp.recordOnly then Array.empty else op.eval s shs xs
+  (tp.nodes.size, ⟨tp.nodes.push ⟨op, args, s⟩, tp.vals.push v, tp.recordOnly⟩)
 
 namespace V
 

@@ -13,3 +13,4 @@ repository，先以 workaround 處理，Lee 改好後再移除。
 | 6 | 在 `def A.f` 裡呼叫另一個命名空間的同名函數 `B.f`（如 `Safetensors.parse` 裡的 `Json.parse`、`Store.load` 裡的 `Safetensors.load`）會解析成 `A.f` 自己，報成「遞迴」；`throw` 在 `Except` 的 `do` 裡推不出型別；`IO` 沒有 `throw`／`userError` | 改名（`Safetensors.decode`、`readFile`、`writeFile`）；寫成 `(Except.error … : Except String Unit)`；`die` 印訊息後 `IO.exit 1` | 待 Lee |
 | 7 | 發佈版 1.3.0 沒有 `IO.FS.readBinFile`／`writeBinFile`（Lee 的 main 已有）；需要發佈含二進位檔 I/O 的版本，最好有不裝箱的 `ByteArray`（讀 500 MB 的 GPT-2 權重時，`Array UInt8` 每個位元組佔 8 bytes） | `Leeai.readBytesAt`／`writeBytes` 經 `xxd` 轉十六進位文字，只讀需要的區段 | 待 Lee |
 | 8 | `s!` 插值：`{…}` 裡不能有字串字面值（`{f ["a"]}`）；某些插值之後 `\{` 報 unknown escape；`let f (x : T) : R := …` 區域函數不能寫 | 輔助定義、`{lb}`、`let f := fun (x : T) => …` | 待 Lee |
+| 9 | 字串串接很慢：`", ".intercalate` 串 150 萬個短字串要 372 秒（每次 `++` 都複製整個字串，成為平方時間）；`String.mk` 一個字元串列則是線性的。希望 `intercalate`／`String.join` 是線性時間，或有 `String` builder | `Leeai.Mlir.joinA` 先串字元串列再 `String.mk`（0.5 秒） | 待 Lee |

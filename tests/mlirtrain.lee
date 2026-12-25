@@ -1,0 +1,60 @@
+-- A whole training run compiled to MLIR gives the same losses and parameters as Lee's own loop.
+import Leeai
+open Leeai
+
+def data : IntData :=
+  ⟨12, 3, #[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1, 1, 0, 2, 3, 3, 5, 0, 1, 4, 4, 4, 9, 1, 2, 0, 0, 7, 3, 8, 8, 6, 2, 5],
+   10.0, #[0, 1, 2, 0, 1, 2, 2, 1, 0, 0, 1, 2], 3⟩
+
+structure Net where
+  l1 : Linear 3 5
+  l2 : Linear 5 3
+
+def Net.init : Init Net := do
+  let l1 ← Linear.init 3 5
+  let l2 ← Linear.init 5 3
+  return ⟨l1, l2⟩
+
+def loss (m : Net) (x : V [4, 3]) (y : V [4, 3]) : G (V []) := do
+  let h ← V.tanh (← m.l1.apply x)
+  crossEntropyOneHot (← m.l2.apply h) y
+
+/-- Lee's loop over the same batches. -/
+def reference (m : Net) (st : Store) (order : Array Nat) (steps : Nat) (sched : Schedule) (method : Method) :
+    Store × Array Float := Id.run do
+  let mut st := st
+  let mut o := Optim.new method sched
+  let mut ls : Array Float := Array.empty
+  for t in List.range steps do
+    let idx := order.extract (t * 4) (t * 4 + 4)
+    let x : Tensor [4, 3] := Tensor.ofFn [4, 3] (fun k =>
+      (data.xs.getD (idx.getD (k / 3) 0 * 3 + k % 3) 0).toFloat / data.scale)
+    let y : Tensor [4, 3] := Tensor.ofFn [4, 3] (fun k =>
+      if data.ys.getD (idx.getD (k / 3) 0) 0 == k % 3 then 1.0 else 0.0)
+    let (l, gs) := lossAndGrad st (do loss m (← V.const x) (← V.const y))
+    ls := ls.push l
+    let (o', st') := o.step st gs
+    o := o'
+    st := st'
+  return (st, ls)
+
+def compareRuns (name : String) (method : Method) : IO Unit := do
+  let (m, st) := Net.init.run 3
+  let sched := Schedule.warmupCosine 0.1 0.01 2 9
+  let (st1, ls1) ← Mlir.train st 4 data (loss m) 3 sched method (Rng.seed 5) s!"build/train_{name}"
+  -- the same order as Mlir.train: one permutation per epoch
+  let (p1, g1) := Rng.perm 12 (Rng.seed 5)
+  let (p2, g2) := Rng.perm 12 g1
+  let (p3, _) := Rng.perm 12 g2
+  let (st2, ls2) := reference m st (p1 ++ p2 ++ p3) 9 sched method
+  let d1 := (ls1.zipWith ls2 (fun a b => Float.abs (a - b))).foldl Float.max 0.0
+  let d2 := (st1.vals.zipWith st2.vals (fun a b => (a.zipWith b (fun x y => Float.abs (x - y))).foldl Float.max 0.0)).foldl Float.max 0.0
+  IO.println s!"{name}: {ls1.size} steps, losses agree {decide (d1 < 1e-9)}, parameters agree {decide (d2 < 1e-9)}"
+
+def main : IO Unit := do
+  compareRuns "adam" Method.adamDefault
+  compareRuns "adamw" (Method.adamW 0.1)
+  compareRuns "sgd" (.sgd 0.9 0.01)
+-- expect: adam: 9 steps, losses agree true, parameters agree true
+-- expect: adamw: 9 steps, losses agree true, parameters agree true
+-- expect: sgd: 9 steps, losses agree true, parameters agree true
