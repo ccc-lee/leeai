@@ -1,0 +1,61 @@
+# leeai
+
+[English](README.md)
+
+用 [Lee](https://github.com/ccc-lee/lee) 寫的 AI：形狀寫在型別裡的浮點張量、帶自動微分的張量運算 IR、能把整個訓練過程
+編譯成一支程式的 MLIR 後端（CPU、f32，以及經 Metal Performance Shaders 用 Apple GPU），還有仿照 PyTorch、NumPy、R、
+scikit-learn 與 gym 的套件。
+
+- 路線圖：[doc/roadmap.md](doc/roadmap.md)
+- leeai 需要 Lee 提供的功能：[doc/lee-requests.md](doc/lee-requests.md)
+- 測試：`./test.sh`（用 `LEE` 指定 lee 執行檔；需要 Lee 1.4.4 以上）。每一步都有記憶體上限（`LEEAI_MEM_MB`，預設 3000）。
+
+```lean
+import Leeai
+open Leeai
+
+def a : Tensor [2, 3] := Tensor.ofList [2, 3] [1, 2, 3, 4, 5, 6]
+def b : Tensor [3, 2] := a.transpose
+#eval IO.println ((a.matmul b).pretty 1)   -- [[14.0, 32.0], [32.0, 77.0]]
+```
+
+## 內容
+
+| 部分 | 模組 | 內容 |
+|---|---|---|
+| 核心 | `Tensor`、`NdArray`、`Linalg`、`Numerics`、`Rand` | 形狀在型別裡的張量；NumPy 風格的函數；`det`、`solve`、`inv`、LU、Cholesky、QR、`eigh`、SVD、`lstsq`、`pinv`；FFT、摺積、數值積分、`polyfit`、`interp`、CSR 稀疏矩陣；可重現的亂數 |
+| 自動微分 | `Ir`、`Autograd`、`Ops`、`Proofs` | 有參考語意的運算 IR、追蹤式反向模式、前向模式、反向傳播本身也是 IR；證明反向規則等於符號微分 |
+| 後端 | `Mlir` | 磁帶降到 linalg／tensor／arith／math，用 `mlir-runner` 執行；目標 `cpu`（f64）、`f32`、`mps` |
+| nn | `Nn/` | 參數、`Linear`、`Conv2d`、LeNet、LayerNorm、BatchNorm、GroupNorm、ResNet、嵌入、多頭注意力、Transformer、SGD／Adam／AdamW 與學習率排程、編譯成 MLIR 的訓練、safetensors 與 PyTorch `.pt`、Llama 推論（SmolLM2）與 BPE 分詞器、DDPM |
+| rstat | `RStat/` | 照 R 的 API：敘述統計、`summary`、17 種分佈（d/p/q/r）、印得和 R 一樣的 `t.test` 等檢定、`aov`、`p.adjust`、`lm`、`prcomp` |
+| world | `World/` | 像 gym 的環境（CartPole-v1、FrozenLake-v1）、`make`、Q-learning、REINFORCE、PPO、gymnasium 橋接 |
+| plot、ml | `Plot/`、`Ml/` | 仿 R 的 SVG 繪圖；scikit-learn 風格的模型（進行中） |
+| exact | `Exact/` | 原本 Lee 的 `Std.Tensor`／`TensorAD`／`Nn`：任意純量的張量、整數自動微分、定點數網路層 |
+
+## 範例
+
+用 `lee build -o build/x examples/x.lee` 建置，在專案根目錄執行（`./test.sh` 會全部建置並檢查）。MNIST 需要
+`scripts/get-mnist.sh`，CIFAR-10 需要 `scripts/get-cifar10.sh`，SmolLM2 需要 `scripts/get-smollm2.sh`。
+
+| 範例 | 內容 | 結果 |
+|---|---|---|
+| `demo.lee` | 線性迴歸、XOR、手算梯度、小批次、StepLR、權重衰減、dropout | 數值都符合預期，1 秒 |
+| `xor.lee`、`spiral.lee` | 小型 MLP，Adam／AdamW、warmup-cosine 排程、梯度裁剪 | 收斂 |
+| `mnist_mlir.lee` | MNIST MLP 784-64-10，整個訓練編譯成 MLIR | 1000 張測試圖 85.3%，7 秒 |
+| `mnist_mps.lee` | 同樣的 MLP 與 LeNet，在 cpu、f32 與 Apple GPU（MPS）上 | 三者損失相同；LeNet 91.0% |
+| `lenet.lee` | LeNet-5 經 MLIR 訓練 MNIST | 90.6%，18 秒 |
+| `resnet.lee` | 帶 BatchNorm 的 ResNet-8，500 張 CIFAR-10，經 MLIR | 損失 2.25 → 1.75，測試準確率 31%，73 秒 |
+| `gpt.lee` | 字元級 GPT（單頭），中文語料；存成 `.pt` 再讀回，位元完全相同 | 損失 3.6 → 0.87，3 秒 |
+| `chargpt.lee` | 函式庫的 Transformer（2 層、2 頭），temperature 與 top-k 取樣 | 損失 3.81 → 0.77，13 秒 |
+| `smollm2.lee` | 從 Hugging Face 檔案（BF16 safetensors、`tokenizer.json`）載入 SmolLM2-135M | prompt 的 token 與貪婪解碼的 token 都和 transformers 相同；11 分鐘（`--all`） |
+| `ddpm.lee` | 14×14 MNIST 上的擴散模型，經 MLIR 訓練，逐步取樣 | 樣本在 `build/ddpm.svg` |
+| `rstat_demo.lee` | R 風格的統計 | 輸出和 R 印的一樣 |
+| `frozenlake.lee` | 打滑 FrozenLake 上的 Q-learning | 貪婪策略成功率 0.736（最佳約 0.74） |
+| `cartpole.lee` | CartPole-v1 上的 REINFORCE 與 PPO，網路用 nn | PPO 解決（貪婪平均 ≥ 475），70 秒 |
+| `gym_bridge.lee` | 經子行程把 leeai 的 CartPole 與 gymnasium 比對 | 軌跡相差 5e-8 以內 |
+| `exact_xor.lee` | 用精確（整數）張量學 XOR | 學會 XOR |
+| `mnist_mlp.lee` | 直譯器裡的 MNIST MLP（`--all`） | 85.3%，6 分鐘 |
+
+## 授權
+
+見 [LICENSE](LICENSE)。

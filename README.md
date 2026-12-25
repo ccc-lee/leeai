@@ -1,12 +1,15 @@
 # leeai
 
-AI written in [Lee](https://github.com/ccc-lee/lee): float tensors whose shapes are in their types,
-a tensor op IR, automatic differentiation, an MLIR backend that compiles whole training runs, and a
-neural-network library.
+[繁體中文](README.tw.md)
+
+AI written in [Lee](https://github.com/ccc-lee/lee): float tensors whose shapes are in their types, a tensor op
+IR with automatic differentiation, an MLIR backend that compiles whole training runs (CPU, f32, and the Apple GPU
+through Metal Performance Shaders), and packages in the spirit of PyTorch, NumPy, R, scikit-learn and gym.
 
 - Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md)
 - What leeai needs from Lee: [doc/lee-requests.md](doc/lee-requests.md)
-- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer)
+- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer). Every step runs under a memory cap
+  (`LEEAI_MEM_MB`, default 3000).
 
 ```lean
 import Leeai
@@ -17,19 +20,44 @@ def b : Tensor [3, 2] := a.transpose
 #eval IO.println ((a.matmul b).pretty 1)   -- [[14.0, 32.0], [32.0, 77.0]]
 ```
 
-Models save and load as PyTorch `.pt` state dicts (`Store.savePt`, `Store.loadPt`; `torch.load` reads them)
-and as safetensors.
+## What is inside
+
+| Part | Modules | Contents |
+|---|---|---|
+| core | `Tensor`, `NdArray`, `Linalg`, `Numerics`, `Rand` | shape-typed tensors; NumPy-style extras; `det`, `solve`, `inv`, LU, Cholesky, QR, `eigh`, SVD, `lstsq`, `pinv`; FFT, convolution, integration, `polyfit`, `interp`, CSR sparse matrices; a reproducible PRNG |
+| autodiff | `Ir`, `Autograd`, `Ops`, `Proofs` | op IR with reference semantics, reverse mode by tracing, forward mode, the backward pass as IR; proofs that the reverse rules equal the symbolic derivative |
+| backend | `Mlir` | tapes lowered to linalg/tensor/arith/math, run with `mlir-runner`; targets `cpu` (f64), `f32`, `mps` |
+| nn | `Nn/` | parameters, `Linear`, `Conv2d`, LeNet, LayerNorm, BatchNorm, GroupNorm, ResNet, embeddings, multi-head attention, Transformer, SGD/Adam/AdamW and schedules, training compiled to MLIR, safetensors and PyTorch `.pt`, Llama inference (SmolLM2) with a BPE tokenizer, DDPM |
+| rstat | `RStat/` | R's API: descriptive statistics, `summary`, 17 distributions (d/p/q/r), `t.test` and other tests printed like R, `aov`, `p.adjust`, `lm`, `prcomp` |
+| world | `World/` | gym-like environments (CartPole-v1, FrozenLake-v1), `make`, Q-learning, REINFORCE, PPO, a gymnasium bridge |
+| plot, ml | `Plot/`, `Ml/` | SVG plots after R; scikit-learn-style models (in progress) |
+| exact | `Exact/` | Lee's former `Std.Tensor`/`TensorAD`/`Nn`: tensors over any scalar, integer AD, fixed-point layers |
 
 ## Examples
 
-Build one with `lee build -o build/x examples/x.lee` and run it from the repository root
-(`./test.sh` builds and checks them all; MNIST needs `scripts/get-mnist.sh`).
+Build one with `lee build -o build/x examples/x.lee` and run it from the repository root (`./test.sh` builds
+and checks them all). MNIST needs `scripts/get-mnist.sh`, CIFAR-10 `scripts/get-cifar10.sh`, SmolLM2
+`scripts/get-smollm2.sh`.
 
 | Example | Contents | Result |
 |---|---|---|
-| `demo.lee` | linear regression, XOR, a gradient by hand, mini-batches, StepLR and weight decay, dropout | every value as expected, 1 s |
+| `demo.lee` | linear regression, XOR, a gradient by hand, mini-batches, StepLR, weight decay, dropout | every value as expected, 1 s |
 | `xor.lee`, `spiral.lee` | small MLPs with Adam/AdamW, warmup-cosine schedule, gradient clipping | converge |
 | `mnist_mlir.lee` | MNIST MLP 784-64-10, the whole training compiled to MLIR | 85.3 % on 1000 test images, 7 s |
+| `mnist_mps.lee` | the same MLP and LeNet on cpu, f32 and the Apple GPU (MPS) | same losses on all three; LeNet 91.0 % |
 | `lenet.lee` | LeNet-5 on MNIST through MLIR | 90.6 %, 18 s |
-| `gpt.lee` | character-level GPT (one attention head) on a 147-line Chinese corpus through MLIR; saved as a PyTorch `.pt` state dict and reloaded bit for bit; generation | loss 3.6 → 0.87, 3 s |
-| `mnist_mlp.lee` | the MLP in the interpreter (slow: `./test.sh --all`) | 85.3 %, 6 min |
+| `resnet.lee` | ResNet-8 with BatchNorm on 500 CIFAR-10 images through MLIR | loss 2.25 → 1.75, 31 % test accuracy, 73 s |
+| `gpt.lee` | character-level GPT (one head) on a Chinese corpus; saved as `.pt` and reloaded bit for bit | loss 3.6 → 0.87, 3 s |
+| `chargpt.lee` | the library's Transformer (2 layers, 2 heads) with temperature and top-k sampling | loss 3.81 → 0.77, 13 s |
+| `smollm2.lee` | SmolLM2-135M from its Hugging Face files (BF16 safetensors, `tokenizer.json`) | same prompt tokens and greedy tokens as transformers; 11 min (`--all`) |
+| `ddpm.lee` | denoising diffusion on 14×14 MNIST, trained through MLIR, ancestral sampling | samples in `build/ddpm.svg` |
+| `rstat_demo.lee` | R-style statistics | output as R prints it |
+| `frozenlake.lee` | Q-learning on the slippery FrozenLake | greedy success 0.736 (optimum ≈ 0.74) |
+| `cartpole.lee` | REINFORCE and PPO on CartPole-v1 with nn networks | PPO solves it (greedy mean ≥ 475), 70 s |
+| `gym_bridge.lee` | leeai's CartPole against gymnasium's through a subprocess | trajectories equal to 5e-8 |
+| `exact_xor.lee` | XOR with the exact (integer) tensors | learns XOR |
+| `mnist_mlp.lee` | the MNIST MLP in the interpreter (`--all`) | 85.3 %, 6 min |
+
+## License
+
+See [LICENSE](LICENSE).
