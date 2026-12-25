@@ -1,0 +1,78 @@
+-- leeai.opt against scipy 1.18 (linprog, milp, minimize) and known optima.
+import Leeai
+open Leeai
+open Leeai.Opt
+
+def r3 (xs : Array Float) : List String := xs.toList.map (fun x => fmt x 3)
+
+def row (c : List Float) (rel : Rel) (b : Float) : Row := ⟨c.toArray, rel, b⟩
+
+-- max 3x + 5y, x ≤ 4, 2y ≤ 12, 3x + 2y ≤ 18: (2, 6), 36
+def lp1 : LpResult := (Lp.mk #[3.0, 5.0] #[row [1.0, 0.0] .le 4.0, row [0.0, 2.0] .le 12.0, row [3.0, 2.0] .le 18.0]).solve
+#eval (lp1.status.name, r3 lp1.x, fmt lp1.value 3)
+-- expect: ("optimal", ["2.000", "6.000"], "36.000")
+
+-- min x + y, x + 2y ≥ 4, 3x + y ≥ 6, x = y: (1.5, 1.5)
+def lp2 : LpResult := (Lp.mk #[-1.0, -1.0] #[row [1.0, 2.0] .ge 4.0, row [3.0, 1.0] .ge 6.0, row [1.0, -1.0] .eq 0.0]).solve
+#eval (lp2.status.name, r3 lp2.x, fmt lp2.value 3)
+-- expect: ("optimal", ["1.500", "1.500"], "-3.000")
+
+-- a face of optima: scipy reports 21
+def lp3 : LpResult := (Lp.mk #[2.0, 3.0, 1.0] #[row [1.0, 1.0, 1.0] .le 10.0, row [2.0, 1.0, 0.0] .le 14.0, row [0.0, 1.0, -1.0] .eq 1.0]).solve
+#eval fmt lp3.value 3
+-- expect: "21.000"
+
+#eval (Lp.mk #[1.0] #[row [1.0] .ge 5.0, row [1.0] .le 3.0]).solve.status.name
+-- expect: "infeasible"
+#eval (Lp.mk #[1.0, 0.0] #[row [1.0, -1.0] .le 1.0]).solve.status.name
+-- expect: "unbounded"
+
+-- 0/1 knapsack (values 8 11 6 4, weights 5 7 4 3, capacity 14): scipy milp [0, 1, 1, 1], 21
+def knap : MilpResult :=
+  Milp.solve ⟨Lp.mk #[8.0, 11.0, 6.0, 4.0] (#[row [5.0, 7.0, 4.0, 3.0] .le 14.0] ++
+    (List.range 4).toArray.map (fun j => unitRow 4 j .le 1.0)), [0, 1, 2, 3]⟩ 200
+#eval (knap.status.name, r3 knap.x, fmt knap.value 3)
+-- expect: ("optimal", ["0.000", "1.000", "1.000", "1.000"], "21.000")
+
+-- Rosenbrock from (-1.2, 1) with gradients by leeai's autograd, Adam
+def rosen {n : Nat} (v : V [n]) : G (V []) := do
+  let e0 ← V.const (Tensor.ofFn [n] (fun i => if i == 0 then 1.0 else 0.0))
+  let e1 ← V.const (Tensor.ofFn [n] (fun i => if i == 1 then 1.0 else 0.0))
+  let m0 ← V.mul v e0
+  let a ← V.sum m0
+  let m1 ← V.mul v e1
+  let b ← V.sum m1
+  let one ← V.addScalar (-1.0) a
+  let t1 ← V.square one
+  let a2 ← V.square a
+  let d ← V.sub b a2
+  let d2 ← V.square d
+  let t2 ← V.scale 100.0 d2
+  let s ← V.add t1 t2
+  V.sum s
+def rosenF (x : Array Float) : Float := (1.0 - x.getD 0 0.0) ^ 2 + 100.0 * (x.getD 1 0.0 - x.getD 0 0.0 ^ 2) ^ 2
+def rAdam : GDResult := adam rosenF (gradAD (n := 2) rosen) #[-1.2, 1.0] { lr := 0.02, maxIters := 6000 }
+#eval r3 rAdam.x
+-- expect: ["1.000", "1.000"]
+-- autograd and central differences agree
+#eval decide (norm2 (axpy (-1.0) (gradAD (n := 2) rosen #[-1.2, 1.0]) (numericalGradient rosenF 1e-5 #[-1.2, 1.0])) < 1e-4)
+-- expect: true
+
+-- a bowl by gradient descent with momentum
+#eval r3 (gradientDescent (fun x => (x.getD 0 0.0 - 3.0) ^ 2 + 2.0 * (x.getD 1 0.0 + 1.0) ^ 2)
+  (fun x => #[2.0 * (x.getD 0 0.0 - 3.0), 4.0 * (x.getD 1 0.0 + 1.0)]) #[0.0, 0.0] { lr := 0.05, beta := 0.5 }).x
+-- expect: ["3.000", "-1.000"]
+
+-- Rastrigin in 2-D (global minimum 0 at the origin): annealing and the genetic algorithm get near it
+def rastrigin (x : Array Float) : Float :=
+  x.foldl (fun s v => s + v * v - 10.0 * Float.cos (2.0 * Float.pi * v) + 10.0) 0.0
+#eval decide ((anneal rastrigin #[3.0, -2.5] { maxSteps := 4000, step := 0.3 } (Rng.seed 1)).1.bestValue < 1.0)
+-- expect: true
+#eval decide ((genetic rastrigin #[(-5.12, 5.12), (-5.12, 5.12)] { generations := 60 } (Rng.seed 2)).1.2.1 < 0.5)
+-- expect: true
+
+-- hill climbing: the integer peak of -(x - 7)² from 0, and a continuous peak
+#eval (hillClimb (fun (x : Nat) => #[x + 1, x - 1]) (fun x => -((x.toFloat - 7.0) ^ 2)) 0 100).state
+-- expect: 7
+#eval r3 (randomRestart (fun x => -((x.getD 0 0.0 - 1.0) ^ 2) - (x.getD 1 0.0) ^ 2) #[(-3.0, 3.0), (-3.0, 3.0)] 5 { step := 0.05 } (Rng.seed 3)).state |>.map (fun s => decide (s.length ≤ 6))
+-- expect: [true, true]

@@ -1,0 +1,88 @@
+/-! Gradient methods for minimizing `f : Array Float → Float`: plain gradient descent, momentum (heavy
+ball), Adam, central-difference gradients, and gradients from leeai's autograd (`gradAD`, for objectives
+written with `V` operations). Each stops when the gradient norm drops below `tol`. -/
+import Leeai.Autograd
+
+namespace Leeai.Opt
+
+structure GDResult where
+  x : Array Float
+  value : Float
+  iters : Nat
+  gradNorm : Float
+
+def norm2 (v : Array Float) : Float := Float.sqrt (v.foldl (fun a x => a + x * x) 0.0)
+
+def axpy (a : Float) (x y : Array Float) : Array Float :=
+  (Array.range y.size).map (fun i => y.getD i 0.0 + a * x.getD i 0.0)
+
+/-- Central differences with step `h`. -/
+def numericalGradient (f : Array Float → Float) (h : Float) (x : Array Float) : Array Float :=
+  (Array.range x.size).map (fun i =>
+    (f (x.set! i (x.getD i 0.0 + h)) - f (x.set! i (x.getD i 0.0 - h))) / (2.0 * h))
+
+/-- The gradient of an objective written with leeai's operations, by reverse mode. -/
+def gradAD {n : Nat} (f : V [n] → G (V [])) (x : Array Float) : Array Float :=
+  (valueAndGrad f (Tensor.ofArray [n] x)).2.data
+
+def valueAD {n : Nat} (f : V [n] → G (V [])) (x : Array Float) : Float :=
+  (valueAndGrad f (Tensor.ofArray [n] x)).1
+
+structure GDOptions where
+  lr : Float := 0.01
+  maxIters : Nat := 1000
+  tol : Float := 1e-8
+  /-- Momentum (0: plain gradient descent). -/
+  beta : Float := 0.0
+
+/-- Gradient descent, with heavy-ball momentum when `beta > 0`. -/
+def gradientDescent (f : Array Float → Float) (grad : Array Float → Array Float) (x0 : Array Float)
+    (o : GDOptions) : GDResult := Id.run do
+  let mut x := x0
+  let mut v := Array.mkArray x0.size 0.0
+  let mut g := grad x0
+  let mut k := 0
+  for _ in List.range o.maxIters do
+    if norm2 g ≤ o.tol then break
+    v := axpy o.beta v g
+    x := axpy (-o.lr) v x
+    g := grad x
+    k := k + 1
+  return ⟨x, f x, k, norm2 g⟩
+
+structure AdamOptions where
+  lr : Float := 0.05
+  beta1 : Float := 0.9
+  beta2 : Float := 0.999
+  eps : Float := 1e-8
+  maxIters : Nat := 2000
+  tol : Float := 1e-8
+
+def adamStep (o : AdamOptions) (t : Nat) (x m v g : Array Float) : Array Float × Array Float × Array Float :=
+  let m' := (Array.range x.size).map (fun i => o.beta1 * m.getD i 0.0 + (1.0 - o.beta1) * g.getD i 0.0)
+  let v' := (Array.range x.size).map (fun i => o.beta2 * v.getD i 0.0 + (1.0 - o.beta2) * g.getD i 0.0 * g.getD i 0.0)
+  let c1 := 1.0 - Float.pow o.beta1 (t + 1).toFloat
+  let c2 := 1.0 - Float.pow o.beta2 (t + 1).toFloat
+  let x' := (Array.range x.size).map (fun i =>
+    x.getD i 0.0 - o.lr * (m'.getD i 0.0 / c1) / (Float.sqrt (v'.getD i 0.0 / c2) + o.eps))
+  (x', m', v')
+
+/-- Adam. -/
+def adam (f : Array Float → Float) (grad : Array Float → Array Float) (x0 : Array Float) (o : AdamOptions) :
+    GDResult := Id.run do
+  let mut x := x0
+  let mut m := Array.mkArray x0.size 0.0
+  let mut v := Array.mkArray x0.size 0.0
+  let mut g := grad x0
+  let mut k := 0
+  for t in List.range o.maxIters do
+    if norm2 g ≤ o.tol then break
+    let (x', m', v') := adamStep o t x m v g
+    x := x'
+    m := m'
+    v := v'
+    g := grad x
+    k := k + 1
+  return ⟨x, f x, k, norm2 g⟩
+
+end Leeai.Opt

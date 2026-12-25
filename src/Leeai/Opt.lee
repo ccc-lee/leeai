@@ -1,0 +1,6 @@
+/-! leeai.opt: optimization (after leanai's `sci/opt`): gradient methods (also with autograd gradients),
+hill climbing, simulated annealing, a genetic algorithm, LP by the two-phase simplex method and MILP by
+branch and bound. -/
+import Leeai.Opt.Gradient
+import Leeai.Opt.Search
+import Leeai.Opt.Lp

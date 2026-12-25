@@ -1,0 +1,172 @@
+/-! Derivative-free search: discrete and continuous hill climbing (with random restarts; maximizing a
+score), simulated annealing (minimizing, Metropolis acceptance, geometric cooling) and a real-coded
+genetic algorithm (minimizing: tournament selection, blend crossover, Gaussian mutation, elitism). -/
+import Leeai.Rand
+
+namespace Leeai.Opt
+
+structure Climb (α : Type) where
+  state : α
+  score : Float
+  steps : Nat
+
+/-- Discrete hill climbing: move to the best neighbour while it improves the score. -/
+def hillClimb {α : Type} (neighbors : α → Array α) (score : α → Float) (start : α) (maxSteps : Nat) : Climb α := Id.run do
+  let mut cur := start
+  let mut s := score start
+  let mut k := 0
+  for _ in List.range maxSteps do
+    let best := (neighbors cur).foldl (fun (acc : α × Float) n =>
+      let sc := score n
+      if sc > acc.2 then (n, sc) else acc) (cur, s)
+    if best.2 > s then
+      cur := best.1
+      s := best.2
+      k := k + 1
+    else break
+  return ⟨cur, s, k⟩
+
+def perturb (x : Array Float) (step : Float) (g : Rng) : Array Float × Rng :=
+  let (z, g) := Rng.many Rng.normal x.size g
+  ((Array.range x.size).map (fun i => x.getD i 0.0 + step * z.getD i 0.0), g)
+
+/-- The first of `tries` Gaussian perturbations that beats `s`, if any. -/
+def tryImprove (score : Array Float → Float) (x : Array Float) (s step : Float) (tries : Nat) (g : Rng) :
+    Option (Array Float × Float) × Rng :=
+  (List.range tries).foldl (fun (acc : Option (Array Float × Float) × Rng) _ =>
+    match acc.1 with
+    | some _ => acc
+    | none =>
+      let (c, g) := perturb x step acc.2
+      let sc := score c
+      (if sc > s then some (c, sc) else none, g)) (none, g)
+
+structure ClimbOptions where
+  step : Float := 0.1
+  maxSteps : Nat := 1000
+  tries : Nat := 20
+
+/-- Continuous hill climbing (maximizing): stop after `tries` failed perturbations in a row. -/
+def hillClimbCont (score : Array Float → Float) (start : Array Float) (o : ClimbOptions) (g : Rng) :
+    Climb (Array Float) × Rng := Id.run do
+  let mut cur := start
+  let mut s := score start
+  let mut g := g
+  let mut k := 0
+  for _ in List.range o.maxSteps do
+    let (r, g') := tryImprove score cur s o.step o.tries g
+    g := g'
+    match r with
+    | some (c, sc) =>
+      cur := c
+      s := sc
+      k := k + 1
+    | none => break
+  return (⟨cur, s, k⟩, g)
+
+def randomInBox (bounds : Array (Float × Float)) (g : Rng) : Array Float × Rng :=
+  bounds.foldl (fun (acc : Array Float × Rng) b =>
+    let (u, g) := acc.2.uniform
+    (acc.1.push (b.1 + (b.2 - b.1) * u), g)) (Array.empty, g)
+
+/-- Hill climbing from `restarts` random points of the box; the best result. -/
+def randomRestart (score : Array Float → Float) (bounds : Array (Float × Float)) (restarts : Nat) (o : ClimbOptions)
+    (g : Rng) : Climb (Array Float) := Id.run do
+  let mut g := g
+  let mut best : Climb (Array Float) := ⟨Array.empty, -1.0e300, 0⟩
+  for _ in List.range restarts do
+    let (x0, g1) := randomInBox bounds g
+    let (r, g2) := hillClimbCont score x0 o g1
+    g := g2
+    if r.score > best.score then best := r
+  return best
+
+structure AnnealOptions where
+  t0 : Float := 1.0
+  t1 : Float := 1e-6
+  maxSteps : Nat := 5000
+  step : Float := 0.5
+
+structure Anneal where
+  best : Array Float
+  bestValue : Float
+  finalValue : Float
+
+/-- Simulated annealing (minimizing). -/
+def anneal (f : Array Float → Float) (start : Array Float) (o : AnnealOptions) (g : Rng) : Anneal × Rng := Id.run do
+  let mut cur := start
+  let mut cv := f start
+  let mut best := start
+  let mut bv := cv
+  let mut g := g
+  for k in List.range o.maxSteps do
+    let temp := o.t0 * Float.pow (o.t1 / o.t0) (k.toFloat / o.maxSteps.toFloat)
+    let (c, g1) := perturb cur o.step g
+    let (u, g2) := g1.uniform
+    g := g2
+    let candV := f c
+    if candV < cv || u < Float.exp (-(candV - cv) / Float.max temp 1e-300) then
+      cur := c
+      cv := candV
+    if cv < bv then
+      best := cur
+      bv := cv
+  return (⟨best, bv, cv⟩, g)
+
+structure GaOptions where
+  population : Nat := 50
+  generations : Nat := 100
+  mutation : Float := 0.1
+  sigma : Float := 0.1
+  tournament : Nat := 3
+  elite : Nat := 2
+
+def tournamentPick (pop : Array (Array Float)) (fit : Array Float) (k : Nat) (g : Rng) : Array Float × Rng :=
+  let r := (List.range k).foldl (fun (acc : Nat × Float × Rng) _ =>
+    let (i, g) := acc.2.2.below pop.size
+    let fi := fit.getD i 1.0e300
+    if fi < acc.2.1 then (i, fi, g) else (acc.1, acc.2.1, g)) (0, 1.0e300, g)
+  (pop.getD r.1 Array.empty, r.2.2)
+
+/-- One child: blend crossover of two parents, then Gaussian mutation, clipped to the box. -/
+def child (a b : Array Float) (bounds : Array (Float × Float)) (o : GaOptions) (g : Rng) : Array Float × Rng :=
+  (List.range a.size).foldl (fun (acc : Array Float × Rng) i =>
+    let (w, g1) := acc.2.uniform
+    let (u, g2) := g1.uniform
+    let (z, g3) := g2.normal
+    let bd := bounds.getD i (0.0, 1.0)
+    let x := w * a.getD i 0.0 + (1.0 - w) * b.getD i 0.0
+    let x := if u < o.mutation then x + o.sigma * (bd.2 - bd.1) * z else x
+    (acc.1.push (Float.max bd.1 (Float.min bd.2 x)), g3)) (Array.empty, g)
+
+def sortByFit (pop : Array (Array Float)) (fit : Array Float) : Array (Array Float) × Array Float :=
+  let idx := (Array.range pop.size).toList.mergeSort (fun i j => fit.getD i 0.0 ≤ fit.getD j 0.0)
+  (idx.toArray.map (fun i => pop.getD i Array.empty), idx.toArray.map (fun i => fit.getD i 0.0))
+
+/-- A genetic algorithm (minimizing `f` over the box): the best point, its value and the best value of
+every generation. -/
+def genetic (f : Array Float → Float) (bounds : Array (Float × Float)) (o : GaOptions) (g : Rng) :
+    (Array Float × Float × Array Float) × Rng := Id.run do
+  let (pop0, g0) := (List.range o.population).foldl (fun (acc : Array (Array Float) × Rng) _ =>
+    let (x, g) := randomInBox bounds acc.2
+    (acc.1.push x, g)) (Array.empty, g)
+  let mut g := g0
+  let sorted := sortByFit pop0 (pop0.map f)
+  let mut pop := sorted.1
+  let mut fit := sorted.2
+  let mut curve : Array Float := Array.empty
+  for _ in List.range o.generations do
+    let mut next := pop.extract 0 o.elite
+    for _ in List.range (o.population - o.elite) do
+      let (a, g1) := tournamentPick pop fit o.tournament g
+      let (b, g2) := tournamentPick pop fit o.tournament g1
+      let (c, g3) := child a b bounds o g2
+      g := g3
+      next := next.push c
+    let (p, fi) := sortByFit next (next.map f)
+    pop := p
+    fit := fi
+    curve := curve.push (fit.getD 0 0.0)
+  return ((pop.getD 0 Array.empty, fit.getD 0 0.0, curve), g)
+
+end Leeai.Opt

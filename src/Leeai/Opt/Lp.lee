@@ -1,0 +1,191 @@
+/-! Linear programming by the two-phase simplex method with Bland's rule (no cycling):
+maximize `c·x` subject to rows `a·x ≤ b`, `≥ b` or `= b` and `x ≥ 0`. Phase 1 minimizes the sum of
+artificial variables (infeasible if it stays positive); phase 2 maximizes the objective from that basis.
+`Milp`: integer variables by branch and bound on the LP relaxation (depth first, bound pruning). -/
+
+namespace Leeai.Opt
+
+inductive Rel where
+  | le | ge | eq
+deriving BEq
+
+structure Row where
+  coeff : Array Float
+  rel : Rel
+  rhs : Float
+
+/-- Maximize `obj · x` subject to `rows` and `x ≥ 0`. -/
+structure Lp where
+  obj : Array Float
+  rows : Array Row
+
+inductive Status where
+  | optimal | infeasible | unbounded
+deriving BEq
+
+def Status.name : Status → String
+  | .optimal => "optimal"
+  | .infeasible => "infeasible"
+  | .unbounded => "unbounded"
+
+structure LpResult where
+  status : Status
+  x : Array Float
+  value : Float
+
+abbrev Tab := Array (Array Float)
+
+def eps : Float := 1e-9
+
+def cell (t : Tab) (i j : Nat) : Float := (t.getD i Array.empty).getD j 0.0
+
+/-- Pivot on row `r`, column `j`. -/
+def pivot (t : Tab) (r j : Nat) : Tab :=
+  let pr := (t.getD r Array.empty).map (fun v => v / cell t r j)
+  (Array.range t.size).map (fun i =>
+    if i == r then pr else
+    let row := t.getD i Array.empty
+    let f := row.getD j 0.0
+    (Array.range row.size).map (fun k => row.getD k 0.0 - f * pr.getD k 0.0))
+
+/-- Bland: the first column below `limit` with a negative reduced cost. -/
+def enterCol (t : Tab) (limit : Nat) : Option Nat :=
+  (List.range limit).find? (fun j => cell t 0 j < -eps)
+
+/-- The ratio test, ties broken by the smallest basic variable. -/
+def leaveRow (t : Tab) (basis : Array Nat) (j : Nat) : Option Nat :=
+  let rhs := (t.getD 0 Array.empty).size - 1
+  ((List.range (t.size - 1)).map (· + 1)).foldl (fun (acc : Option Nat) i =>
+    let a := cell t i j
+    if a ≤ eps then acc else
+    match acc with
+    | none => some i
+    | some b =>
+      let ri := cell t i rhs / a
+      let rb := cell t b rhs / cell t b j
+      if ri < rb - eps || (Float.abs (ri - rb) ≤ eps && basis.getD (i - 1) 0 < basis.getD (b - 1) 0) then some i else acc) none
+
+/-- Simplex iterations (at most `fuel`). -/
+def simplex (t : Tab) (basis : Array Nat) (limit : Nat) : Nat → Status × Tab × Array Nat
+  | 0 => (.optimal, t, basis)
+  | fuel + 1 =>
+    match enterCol t limit with
+    | none => (.optimal, t, basis)
+    | some j =>
+      match leaveRow t basis j with
+      | none => (.unbounded, t, basis)
+      | some r => simplex (pivot t r j) (basis.set! (r - 1) j) limit fuel
+
+/-- Rows with a non-negative right-hand side. -/
+def Row.normalize (r : Row) : Row :=
+  if r.rhs < 0.0 then
+    ⟨r.coeff.map (fun v => -v), (match r.rel with | .le => .ge | .ge => .le | .eq => .eq), -r.rhs⟩
+  else r
+
+/-- Subtract multiples of the basic rows from row 0 so basic columns have reduced cost 0. -/
+def priceOut (t : Tab) (basis : Array Nat) : Tab :=
+  (List.range basis.size).foldl (fun (t : Tab) i =>
+    let b := basis.getD i 0
+    let f := cell t 0 b
+    if f == 0.0 then t else
+    let r := t.getD (i + 1) Array.empty
+    let r0 := t.getD 0 Array.empty
+    t.set! 0 ((Array.range r0.size).map (fun k => r0.getD k 0.0 - f * r.getD k 0.0))) t
+
+/-- Pivot artificial variables (columns ≥ `nStruct`) out of the basis where a structural column allows. -/
+def driveOut (t : Tab) (basis : Array Nat) (nStruct : Nat) : Tab × Array Nat :=
+  (List.range basis.size).foldl (fun (acc : Tab × Array Nat) i =>
+    if acc.2.getD i 0 < nStruct then acc else
+    match (List.range nStruct).find? (fun j => Float.abs (cell acc.1 (i + 1) j) > eps) with
+    | some j => (pivot acc.1 (i + 1) j, acc.2.set! i j)
+    | none => acc) (t, basis)
+
+/-- One constraint row of the initial tableau; the state is (slack column, artificial column). -/
+def initRow (n w : Nat) (r : Row) (sc ac : Nat) : Array Float × Nat × Nat × Nat :=
+  let row := (Array.range w).map (fun k => if k < n then r.coeff.getD k 0.0 else if k == w - 1 then r.rhs else 0.0)
+  match r.rel with
+  | .le => (row.set! sc 1.0, sc, sc + 1, ac)
+  | .ge => ((row.set! sc (-1.0)).set! ac 1.0, ac, sc + 1, ac + 1)
+  | .eq => (row.set! ac 1.0, ac, sc, ac + 1)
+
+/-- The constraint rows and the initial basis. -/
+def initTab (n w nStruct : Nat) (rows : Array Row) : Tab × Array Nat :=
+  let r := rows.foldl (fun (acc : Tab × Array Nat × Nat × Nat) row =>
+    let (rw, b, sc, ac) := initRow n w row acc.2.2.1 acc.2.2.2
+    (acc.1.push rw, acc.2.1.push b, sc, ac)) (#[Array.mkArray w 0.0], Array.empty, n, nStruct)
+  (r.1, r.2.1)
+
+def lpResult (n w : Nat) (tf : Tab) (bf : Array Nat) : LpResult :=
+  let x := (Array.range n).map (fun j =>
+    match (List.range bf.size).find? (fun i => bf.getD i 0 == j) with
+    | some i => cell tf (i + 1) (w - 1)
+    | none => 0.0)
+  ⟨.optimal, x, cell tf 0 (w - 1)⟩
+
+/-- Phase 2 from a feasible basis. -/
+def phase2 (p : Lp) (n w nStruct fuel : Nat) (t : Tab) (basis : Array Nat) : LpResult :=
+  let r0 := (Array.range w).map (fun k => if k < n then -(p.obj.getD k 0.0) else 0.0)
+  let (st, tf, bf) := simplex (priceOut (t.set! 0 r0) basis) basis nStruct fuel
+  if st == .unbounded then ⟨.unbounded, Array.mkArray n 0.0, 0.0⟩ else lpResult n w tf bf
+
+def Lp.solve (p : Lp) : LpResult :=
+  let n := p.obj.size
+  let rows := p.rows.map Row.normalize
+  let m := rows.size
+  let nSlack := (rows.filter (fun r => r.rel != .eq)).size
+  let nArt := (rows.filter (fun r => r.rel != .le)).size
+  let nStruct := n + nSlack
+  let w := nStruct + nArt + 1
+  let (t, basis) := initTab n w nStruct rows
+  let fuel := 50 * (m + w) + 100
+  if nArt == 0 then phase2 p n w nStruct fuel t basis else
+  let r0 := (Array.range w).map (fun k => if k ≥ nStruct && k < w - 1 then 1.0 else 0.0)
+  let (_, t1, b1) := simplex (priceOut (t.set! 0 r0) basis) basis (w - 1) fuel
+  if cell t1 0 (w - 1) < -1e-7 then ⟨.infeasible, Array.mkArray n 0.0, 0.0⟩ else
+  let (t2, b2) := driveOut t1 b1 nStruct
+  phase2 p n w nStruct fuel t2 b2
+
+/-- An LP with some variables required to be integers. -/
+structure Milp where
+  lp : Lp
+  integer : List Nat
+
+def isIntegral (v : Float) : Bool := Float.abs (v - v.round) ≤ 1e-6
+
+def unitRow (n j : Nat) (rel : Rel) (rhs : Float) : Row :=
+  ⟨(Array.range n).map (fun k => if k == j then 1.0 else 0.0), rel, rhs⟩
+
+structure MilpResult where
+  status : Status
+  x : Array Float
+  value : Float
+  nodes : Nat
+
+/-- One node of branch and bound: the remaining stack and the incumbent. -/
+def bbStep (p : Milp) (rows : Array Row) (rest : List (Array Row)) (best : Option (Array Float × Float)) :
+    List (Array Row) × Option (Array Float × Float) :=
+  let n := p.lp.obj.size
+  let r := (Lp.mk p.lp.obj rows).solve
+  let bound := match best with
+    | some b => b.2
+    | none => -1.0e300
+  if !(r.status == .optimal && r.value > bound + 1e-9) then (rest, best) else
+  match p.integer.find? (fun j => !isIntegral (r.x.getD j 0.0)) with
+  | none => (rest, some (r.x.map (fun v => if isIntegral v then v.round else v), r.value))
+  | some j =>
+    let v := r.x.getD j 0.0
+    ((rows.push (unitRow n j .ge (Float.ceil v))) :: (rows.push (unitRow n j .le (Float.floor v))) :: rest, best)
+
+/-- Branch and bound, depth first, at most `maxNodes` LP solves. -/
+def Milp.solve (p : Milp) (maxNodes : Nat) : MilpResult :=
+  let r := (List.range maxNodes).foldl (fun (acc : List (Array Row) × Option (Array Float × Float) × Nat) _ =>
+    match acc.1 with
+    | [] => acc
+    | rows :: rest =>
+      let (st, b) := bbStep p rows rest acc.2.1
+      (st, b, acc.2.2 + 1)) ([p.lp.rows], none, 0)
+  match r.2.1 with
+  | some (x, v) => ⟨.optimal, x, v, r.2.2⟩
+  | none => ⟨.infeasible, Array.mkArray p.lp.obj.size 0.0, 0.0, r.2.2⟩
+
+end Leeai.Opt

@@ -84,7 +84,10 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.27 | 小型 LLM 推論：SmolLM2-135M（使用者要求，取代 GPT-2）。`Nn/Llama.lee`（RMSNorm、RoPE、GQA 加 KV cache、SwiGLU、共用輸出嵌入，以 `Array Float` 逐 token 計算）、`Nn/Tokenizer.lee`（`tokenizer.json` 的位元組層級 BPE：GPT-2 的預切分、數字逐一、依排名合併、UTF-8 解碼）、`Safetensors.index`／`readEntry`（只讀需要的位元組範圍）；`scripts/get-smollm2.sh`；`examples/smollm2.lee`：兩個 prompt 的 token 與貪婪解碼的 8 個 token 都與 transformers 4.57（float32）相同（「Gravity is the force that → holds the Earth and the Moon together.」）。很慢：載入加生成 11 分鐘（每個 token 約 16 秒）、峰值 2.5 GB，所以標成 slow（`./test.sh --all`） | ✅ |
 | v0.28 | 證明 II（`Proofs2.lee`，在 `Rat` 上，`lee report`：沒有公理）：減去平均後總和為 0，再乘上任何比例仍然平均為 0（LayerNorm 去掉仿射部分、rstat 的 `scale`、ml 的 `StandardScaler`）；對任何恆正且 `E (a + b) = E a * E b` 的函數（像 `exp`），softmax 的機率和為 1、所有 logit 加同一個常數不改變結果（實作減去最大值的理由）；`tests/proofs2.lee` 把定理套用到具體向量。只用 Lee 1.4.4 的戰術（`ring`、`linarith`；`field_simp` 要 1.5） | ✅ |
 | v0.29 | 整張圖在 GPU 上：IREE 的 Metal 後端（輸入就是現有的 linalg MLIR；需要安裝 IREE，先問使用者）或 MLIR `gpu` dialect → SPIR-V → MSL；與 v0.13 的 MPS 路線比較 | ⬜ |
-| v0.30+ | `sci` 的其他套件，每個一版：opt、graph、sym、anim（見「套件」） | ⬜ |
+| v0.30 | opt（`sci/opt`，`Opt/`）：梯度下降（含動量）、Adam、中央差分梯度與 leeai 自動微分的梯度（`gradAD`）、離散與連續爬山法（隨機重啟）、模擬退火、實數編碼基因演算法、LP（兩階段單形法、Bland 規則：最優／不可行／無界）、MILP（LP 鬆弛上的分支定界）；`tests/opt.lee`：LP 與 MILP 的解與 scipy 1.18 的 `linprog`／`milp` 相同，Rosenbrock 用自動微分梯度加 Adam 收斂到 (1, 1)，Rastrigin 上退火與基因演算法接近 0 | ✅ |
+| v0.31 | graph（使用者要求，像 networkx；`sci/graph`）：`Graph`／`DiGraph`（加權）、BFS／DFS、最短路徑（Dijkstra、Bellman-Ford、Floyd–Warshall）、最小生成樹、拓撲排序、連通／強連通分量、最大流、PageRank、中心性、圖產生器；與 networkx 比對；附證明 | ⬜ |
+| v0.32 | sym（使用者要求，像 sympy；`sci/sym`）：符號運算式、化簡、展開、微分、積分（多項式、基本函數）、解方程（一次、二次、線性方程組）、代入與求值、極限與級數（泰勒）、印出（文字、LaTeX）；與 sympy 比對；應用（DE、數值方法） | ⬜ |
+| v0.33 | anim（`sci/anim`）：動畫場景，輸出 HTML／SVG | ⬜ |
 
 **驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；SmolLM2-135M 推論與
 參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；rstat、ml、world 的結果
