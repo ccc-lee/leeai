@@ -12,6 +12,7 @@ and packages, each importable alone:
 import Leeai.Shape
 import Leeai.Rand
 import Leeai.Tensor
+import Leeai.NdArray
 import Leeai.Ir
 import Leeai.Autograd
 import Leeai.Ops

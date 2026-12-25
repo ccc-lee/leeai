@@ -1,0 +1,160 @@
+/-! NumPy-style extras on `Tensor` (after leanai's `sci/tensor` Shape and UFunc modules): constructors
+(`linspace`, `eye`, `diag`), joining and slicing (`concat`, `slice`, `tile`, `flip`, `roll`, `pad2d`),
+triangles, comparisons as 0/1 masks and `where`, cumulative sums, sorting, and statistics along rows
+(`var`, `std`, `cov`, `corrcoef`). Shapes stay in the types; only `ofFn`/`ofArray` build tensors. -/
+import Leeai.Tensor
+
+namespace Leeai
+
+namespace Tensor
+
+/-! ## Constructors -/
+
+/-- `n` evenly spaced values from `lo` to `hi` inclusive (`np.linspace`). -/
+def linspace (n : Nat) (lo hi : Float) : Tensor [n] :=
+  let step := if n ≤ 1 then 0.0 else (hi - lo) / (n - 1).toFloat
+  ofFn [n] (fun i => lo + i.toFloat * step)
+
+/-- The `n × n` identity (`np.eye`). -/
+def eye (n : Nat) : Tensor [n, n] := ofFn [n, n] (fun k => if k / n == k % n then 1.0 else 0.0)
+
+/-- The square matrix with `v` on its diagonal (`np.diag` of a vector). -/
+def diag {n : Nat} (v : Tensor [n]) : Tensor [n, n] :=
+  ofFn [n, n] (fun k => if k / n == k % n then v.flat (k / n) else 0.0)
+
+/-- The diagonal of a square matrix (`np.diag` of a matrix). -/
+def diagonal {n : Nat} (a : Tensor [n, n]) : Tensor [n] := ofFn [n] (fun i => a.flat (i * n + i))
+
+def trace {n : Nat} (a : Tensor [n, n]) : Float := (diagonal a).sum
+
+/-- `a[i] * b[j]` (`np.outer`). -/
+def outer {m n : Nat} (a : Tensor [m]) (b : Tensor [n]) : Tensor [m, n] :=
+  ofFn [m, n] (fun k => a.flat (k / n) * b.flat (k % n))
+
+/-! ## Joining, slicing, rearranging along the first axis -/
+
+/-- `a` followed by `b` along the first axis (`np.concatenate`). -/
+def concat {m k : Nat} {s : Shape} (a : Tensor (m :: s)) (b : Tensor (k :: s)) : Tensor ((m + k) :: s) :=
+  ofArray ((m + k) :: s) (a.data ++ b.data)
+
+/-- The columns of `a` followed by those of `b` (`np.hstack`). -/
+def hconcat {r m k : Nat} (a : Tensor [r, m]) (b : Tensor [r, k]) : Tensor [r, m + k] :=
+  ofFn [r, m + k] (fun q =>
+    let i := q / (m + k)
+    let j := q % (m + k)
+    if j < m then a.flat (i * m + j) else b.flat (i * k + (j - m)))
+
+/-- Elements `start … start + len - 1` along the first axis (`t[start:start+len]`); past the end are zeros. -/
+def slice {d : Nat} {s : Shape} (t : Tensor (d :: s)) (start len : Nat) : Tensor (len :: s) :=
+  let w := s.numel
+  ofArray (len :: s) (t.data.extract (start * w) ((start + len) * w))
+
+/-- Columns `start … start + len - 1` of a matrix (`t[:, start:start+len]`). -/
+def sliceCols {r n : Nat} (t : Tensor [r, n]) (start len : Nat) : Tensor [r, len] :=
+  ofFn [r, len] (fun q =>
+    let i := q / len
+    let j := start + q % len
+    if j < n then t.flat (i * n + j) else 0.0)
+
+/-- `reps` copies along the first axis (`np.tile`). -/
+def tile {d : Nat} {s : Shape} (reps : Nat) (t : Tensor (d :: s)) : Tensor ((reps * d) :: s) :=
+  ofArray ((reps * d) :: s) ((List.range reps).foldl (fun acc _ => acc ++ t.data) Array.empty)
+
+/-- Reverse the first axis (`np.flip(t, 0)`). -/
+def flip {d : Nat} {s : Shape} (t : Tensor (d :: s)) : Tensor (d :: s) :=
+  let w := s.numel
+  ofFn (d :: s) (fun k => t.flat ((d - 1 - k / w) * w + k % w))
+
+/-- Shift the first axis by `k` places, wrapping around (`np.roll(t, k, 0)`). -/
+def roll {d : Nat} {s : Shape} (k : Nat) (t : Tensor (d :: s)) : Tensor (d :: s) :=
+  let w := s.numel
+  ofFn (d :: s) (fun q => t.flat (((q / w + d - k % (Nat.max d 1)) % (Nat.max d 1)) * w + q % w))
+
+/-- `p` rows and columns of `c` around a matrix (`np.pad(…, p, constant_values=c)`). -/
+def pad2d {m n : Nat} (p : Nat) (c : Float) (t : Tensor [m, n]) : Tensor [m + 2 * p, n + 2 * p] :=
+  let w := n + 2 * p
+  ofFn [m + 2 * p, n + 2 * p] (fun q =>
+    let i := q / w
+    let j := q % w
+    if p ≤ i && i < m + p && p ≤ j && j < n + p then t.flat ((i - p) * n + (j - p)) else c)
+
+/-- The upper triangle from diagonal `k` on (`np.triu`); `k` counts up from the main diagonal. -/
+def triu {m n : Nat} (k : Nat) (t : Tensor [m, n]) : Tensor [m, n] :=
+  ofFn [m, n] (fun q => if q / n + k ≤ q % n then t.flat q else 0.0)
+
+/-- The lower triangle up to the main diagonal (`np.tril`). -/
+def tril {m n : Nat} (t : Tensor [m, n]) : Tensor [m, n] :=
+  ofFn [m, n] (fun q => if q % n ≤ q / n then t.flat q else 0.0)
+
+/-! ## Comparisons, masks, clipping -/
+
+def b2f (b : Bool) : Float := if b then 1.0 else 0.0
+
+/-- 1 where `a > b`, else 0 (`a > b` as a 0/1 array). -/
+def gt {s : Shape} (a b : Tensor s) : Tensor s := zipWith (fun x y => b2f (Float.lt y x)) a b
+def lt {s : Shape} (a b : Tensor s) : Tensor s := zipWith (fun x y => b2f (Float.lt x y)) a b
+def ge {s : Shape} (a b : Tensor s) : Tensor s := zipWith (fun x y => b2f (Float.le y x)) a b
+def le {s : Shape} (a b : Tensor s) : Tensor s := zipWith (fun x y => b2f (Float.le x y)) a b
+def eq {s : Shape} (a b : Tensor s) : Tensor s := zipWith (fun x y => b2f (x == y)) a b
+
+/-- `a` where `cond ≠ 0`, else `b` (`np.where`; `where` is a keyword). -/
+def select {s : Shape} (cond a b : Tensor s) : Tensor s :=
+  ofFn s (fun k => if cond.flat k != 0.0 then a.flat k else b.flat k)
+
+def any {s : Shape} (t : Tensor s) : Bool := t.data.any (· != 0.0)
+def all {s : Shape} (t : Tensor s) : Bool := t.data.all (· != 0.0)
+
+/-- The flat indices of the nonzero elements (`np.flatnonzero`). -/
+def nonzero {s : Shape} (t : Tensor s) : Array Nat :=
+  (Array.range s.numel).filter (fun k => t.flat k != 0.0)
+
+def countNonzero {s : Shape} (t : Tensor s) : Nat := (nonzero t).size
+
+def maximum {s : Shape} (a b : Tensor s) : Tensor s := zipWith Float.max a b
+def minimum {s : Shape} (a b : Tensor s) : Tensor s := zipWith Float.min a b
+
+/-- Every element into `[lo, hi]` (`np.clip`). -/
+def clip {s : Shape} (lo hi : Float) (t : Tensor s) : Tensor s := map (fun x => Float.min hi (Float.max lo x)) t
+
+def min {s : Shape} (t : Tensor s) : Float := t.data.foldl Float.min Float.inf
+
+/-- The flat index of the smallest element (the first one on ties). -/
+def argmin {s : Shape} (t : Tensor s) : Nat := argmax (neg t)
+
+/-! ## Cumulative sums and sorting (flat order) -/
+
+def cumsum {s : Shape} (t : Tensor s) : Tensor s :=
+  ofArray s ((t.data.foldl (fun (acc : Array Float × Float) x => (acc.1.push (acc.2 + x), acc.2 + x)) (Array.empty, 0.0)).1)
+
+/-- Indices that sort the elements ascending, stable (`np.argsort(kind="stable")`). -/
+def argsort {n : Nat} (t : Tensor [n]) : Array Nat :=
+  (Array.range n).qsort (fun i j => Float.lt (t.flat i) (t.flat j) || (t.flat i == t.flat j && i < j))
+
+def sort {n : Nat} (t : Tensor [n]) : Tensor [n] := ofArray [n] ((argsort t).map t.flat)
+
+/-! ## Statistics -/
+
+/-- The variance with `ddof` degrees of freedom removed (`np.var(t, ddof=…)`). -/
+def var {s : Shape} (t : Tensor s) (ddof : Nat) : Float :=
+  let m := t.mean
+  (t.data.foldl (fun acc x => acc + (x - m) * (x - m)) 0.0) / (s.numel - ddof).toFloat
+
+def std {s : Shape} (t : Tensor s) (ddof : Nat) : Float := Float.sqrt (t.var ddof)
+
+/-- The Euclidean norm of all elements (`np.linalg.norm`). -/
+def norm {s : Shape} (t : Tensor s) : Float := Float.sqrt (t.dot t)
+
+/-- The covariance of the columns, rows being observations (`np.cov(x, rowvar=False)`, ddof 1). -/
+def cov {n d : Nat} (x : Tensor [n, d]) : Tensor [d, d] :=
+  let mu := (sumAxis 0 x).scale (1.0 / n.toFloat)
+  let c := ofFn [n, d] (fun q => x.flat q - mu.flat (q % d))
+  (matmul (transpose c) c).scale (1.0 / (n - 1).toFloat)
+
+/-- The correlation of the columns (`np.corrcoef(x, rowvar=False)`). -/
+def corrcoef {n d : Nat} (x : Tensor [n, d]) : Tensor [d, d] :=
+  let c := cov x
+  ofFn [d, d] (fun q => c.flat q / Float.sqrt (c.flat ((q / d) * d + q / d) * c.flat ((q % d) * d + q % d)))
+
+end Tensor
+
+end Leeai
