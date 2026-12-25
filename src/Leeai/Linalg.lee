@@ -1,0 +1,285 @@
+/-! Linear algebra on `Tensor [m, n]` (after leanai's `sci/tensor` Matrix and Decomp modules, with
+NumPy's names): `det`, `solve`, `inv`, `lu`, `cholesky`, `qr`, `eigh` (symmetric, Jacobi), `svd`
+(one-sided Jacobi), `eigvals` (general, Hessenberg QR; complex pairs as `(re, im)`), `lstsq`, `pinv`,
+`matrixRank`. Matrices are row-major `Array Float` inside; results are built with `ofArray`. -/
+import Leeai.NdArray
+
+namespace Leeai
+
+namespace Linalg
+
+open Leeai.Tensor
+
+/-- Element `(i, j)` of a row-major `n`-column array. -/
+def at (a : Array Float) (n i j : Nat) : Float := a.getD (i * n + j) 0.0
+
+def put (a : Array Float) (n i j : Nat) (x : Float) : Array Float := a.set! (i * n + j) x
+
+/-- The LU factorization with partial pivoting: `P A = L U`, with `L` unit lower triangular. Returns
+`(L, U, perm)` where row `i` of `P A` is row `perm[i]` of `A`, and the permutation's sign. -/
+def luRaw (n : Nat) (a0 : Array Float) : Array Float × Array Float × Array Nat × Float := Id.run do
+  let mut a := a0
+  let mut perm := Array.range n
+  let mut sign := 1.0
+  let mut l := (Tensor.eye n).data
+  for k in List.range n do
+    -- the pivot: the largest |a[i][k]| for i ≥ k
+    let mut p := k
+    for i in List.range n do
+      if k < i && Float.lt (Float.abs (at a n p k)) (Float.abs (at a n i k)) then p := i
+    if p != k then
+      for j in List.range n do
+        let t := at a n k j
+        a := put a n k j (at a n p j)
+        a := put a n p j t
+      for j in List.range k do
+        let t := at l n k j
+        l := put l n k j (at l n p j)
+        l := put l n p j t
+      let t := perm.getD k 0
+      perm := perm.set! k (perm.getD p 0)
+      perm := perm.set! p t
+      sign := -sign
+    let piv := at a n k k
+    for i in List.range n do
+      if k < i && piv != 0.0 then
+        let f := at a n i k / piv
+        l := put l n i k f
+        for j in List.range n do
+          if k ≤ j then a := put a n i j (at a n i j - f * at a n k j)
+  return (l, a, perm, sign)
+
+def lu {n : Nat} (a : Tensor [n, n]) : Tensor [n, n] × Tensor [n, n] × Array Nat :=
+  let (l, u, p, _) := luRaw n a.data
+  (ofArray [n, n] l, ofArray [n, n] u, p)
+
+/-- The determinant (`np.linalg.det`). -/
+def det {n : Nat} (a : Tensor [n, n]) : Float :=
+  let (_, u, _, sign) := luRaw n a.data
+  (List.range n).foldl (fun acc i => acc * at u n i i) sign
+
+/-- `x` with `a x = b` (`np.linalg.solve`), by LU with partial pivoting. -/
+def solve {n k : Nat} (a : Tensor [n, n]) (b : Tensor [n, k]) : Tensor [n, k] := Id.run do
+  let (l, u, p, _) := luRaw n a.data
+  let mut x := Array.mkArray (n * k) 0.0
+  for c in List.range k do
+    -- forward: L y = P b
+    let mut y := Array.mkArray n 0.0
+    for i in List.range n do
+      let mut s := b.flat (p.getD i 0 * k + c)
+      for j in List.range i do s := s - at l n i j * y.getD j 0.0
+      y := y.set! i s
+    -- backward: U x = y
+    for i' in List.range n do
+      let i := n - 1 - i'
+      let mut s := y.getD i 0.0
+      for j in List.range n do
+        if i < j then s := s - at u n i j * x.getD (j * k + c) 0.0
+      x := x.set! (i * k + c) (s / at u n i i)
+  return ofArray [n, k] x
+
+/-- The inverse (`np.linalg.inv`). -/
+def inv {n : Nat} (a : Tensor [n, n]) : Tensor [n, n] := solve a (Tensor.eye n)
+
+/-- The lower-triangular `L` with `L Lᵀ = a` for a symmetric positive-definite `a` (`np.linalg.cholesky`). -/
+def cholesky {n : Nat} (a : Tensor [n, n]) : Tensor [n, n] := Id.run do
+  let mut l := Array.mkArray (n * n) 0.0
+  for i in List.range n do
+    for j in List.range (i + 1) do
+      let mut s := a.flat (i * n + j)
+      for k in List.range j do s := s - at l n i k * at l n j k
+      l := put l n i j (if i == j then Float.sqrt s else s / at l n j j)
+  return ofArray [n, n] l
+
+/-- The reduced QR factorization of an `m × n` matrix, `m ≥ n` (`np.linalg.qr`): `Q` has orthonormal
+columns, `R` is upper triangular; Householder reflections, so the signs agree with NumPy's. -/
+def qr {m n : Nat} (a : Tensor [m, n]) : Tensor [m, n] × Tensor [n, n] := Id.run do
+  let mut r := a.data
+  let mut q := (Tensor.eye m).data
+  for k in List.range (Nat.min n (m - 1) + (if m ≤ n then 0 else 0)) do
+    let mut nrm := 0.0
+    for i in List.range m do
+      if k ≤ i then nrm := nrm + at r n i k * at r n i k
+    nrm := Float.sqrt nrm
+    if nrm != 0.0 then
+      let alpha := if Float.lt (at r n k k) 0.0 then nrm else -nrm
+      -- v = x - alpha e_k, normalized
+      let mut v := Array.mkArray m 0.0
+      for i in List.range m do
+        if k ≤ i then v := v.set! i (at r n i k)
+      v := v.set! k (v.getD k 0.0 - alpha)
+      let vn := Float.sqrt (v.foldl (fun s x => s + x * x) 0.0)
+      if vn != 0.0 then
+        v := v.map (· / vn)
+        -- R := (I - 2 v vᵀ) R
+        for j in List.range n do
+          let mut d := 0.0
+          for i in List.range m do d := d + v.getD i 0.0 * at r n i j
+          for i in List.range m do r := put r n i j (at r n i j - 2.0 * v.getD i 0.0 * d)
+        -- Q := Q (I - 2 v vᵀ)
+        for i in List.range m do
+          let mut d := 0.0
+          for j in List.range m do d := d + at q m i j * v.getD j 0.0
+          for j in List.range m do q := put q m i j (at q m i j - 2.0 * d * v.getD j 0.0)
+  let qd := (Array.range (m * n)).map (fun t => at q m (t / n) (t % n))
+  let rd := (Array.range (n * n)).map (fun t => if t % n < t / n then 0.0 else at r n (t / n) (t % n))
+  return (ofArray [m, n] qd, ofArray [n, n] rd)
+
+/-- The eigenvalues (ascending) and eigenvectors (columns) of a symmetric matrix (`np.linalg.eigh`), by
+cyclic Jacobi rotations. -/
+def eigh {n : Nat} (a0 : Tensor [n, n]) : Tensor [n] × Tensor [n, n] := Id.run do
+  let mut a := a0.data
+  let mut v := (Tensor.eye n).data
+  for _ in List.range 100 do
+    let mut off := 0.0
+    for i in List.range n do
+      for j in List.range n do
+        if i != j then off := off + at a n i j * at a n i j
+    if Float.lt off 1e-30 then break
+    for p in List.range n do
+      for q in List.range n do
+        if p < q && at a n p q != 0.0 then
+          let theta := (at a n q q - at a n p p) / (2.0 * at a n p q)
+          let sgn := if Float.lt theta 0.0 then -1.0 else 1.0
+          let t := sgn / (Float.abs theta + Float.sqrt (theta * theta + 1.0))
+          let c := 1.0 / Float.sqrt (t * t + 1.0)
+          let s := t * c
+          for k in List.range n do
+            let akp := at a n k p
+            let akq := at a n k q
+            a := put a n k p (c * akp - s * akq)
+            a := put a n k q (s * akp + c * akq)
+          for k in List.range n do
+            let apk := at a n p k
+            let aqk := at a n q k
+            a := put a n p k (c * apk - s * aqk)
+            a := put a n q k (s * apk + c * aqk)
+          for k in List.range n do
+            let vkp := at v n k p
+            let vkq := at v n k q
+            v := put v n k p (c * vkp - s * vkq)
+            v := put v n k q (s * vkp + c * vkq)
+  let w := ofFn [n] (fun i => at a n i i)
+  let ord := argsort w
+  let vs := (Array.range (n * n)).map (fun t => at v n (t / n) (ord.getD (t % n) 0))
+  return (ofArray [n] (ord.map w.flat), ofArray [n, n] vs)
+
+/-- The thin SVD `a = U diag(S) Vᵀ` of an `m × n` matrix, `m ≥ n` (`np.linalg.svd(full_matrices=False)`):
+singular values descending; one-sided Jacobi on the columns. -/
+def svd {m n : Nat} (a0 : Tensor [m, n]) : Tensor [m, n] × Tensor [n] × Tensor [n, n] := Id.run do
+  let mut u := a0.data
+  let mut v := (Tensor.eye n).data
+  for _ in List.range 100 do
+    let mut rot := false
+    for p in List.range n do
+      for q in List.range n do
+        if p < q then
+          let mut al := 0.0
+          let mut be := 0.0
+          let mut ga := 0.0
+          for i in List.range m do
+            al := al + at u n i p * at u n i p
+            be := be + at u n i q * at u n i q
+            ga := ga + at u n i p * at u n i q
+          if Float.lt (1e-15 * Float.sqrt (al * be)) (Float.abs ga) then
+            rot := true
+            let zeta := (be - al) / (2.0 * ga)
+            let sgn := if Float.lt zeta 0.0 then -1.0 else 1.0
+            let t := sgn / (Float.abs zeta + Float.sqrt (1.0 + zeta * zeta))
+            let c := 1.0 / Float.sqrt (1.0 + t * t)
+            let s := c * t
+            for i in List.range m do
+              let x := at u n i p
+              let y := at u n i q
+              u := put u n i p (c * x - s * y)
+              u := put u n i q (s * x + c * y)
+            for i in List.range n do
+              let x := at v n i p
+              let y := at v n i q
+              v := put v n i p (c * x - s * y)
+              v := put v n i q (s * x + c * y)
+    if !rot then break
+  let sv := ofFn [n] (fun j => Float.sqrt ((List.range m).foldl (fun acc i => acc + at u n i j * at u n i j) 0.0))
+  let ord := argsort (neg sv)
+  let s := ord.map sv.flat
+  let ud := (Array.range (m * n)).map (fun t =>
+    let j := ord.getD (t % n) 0
+    let sj := sv.flat j
+    if sj == 0.0 then 0.0 else at u n (t / n) j / sj)
+  let vd := (Array.range (n * n)).map (fun t => at v n (t / n) (ord.getD (t % n) 0))
+  return (ofArray [m, n] ud, ofArray [n] s, ofArray [n, n] vd)
+
+/-- One shifted QR step `A - μI = QR`, `A := RQ + μI` (the shift is the last diagonal element). -/
+def qrStep {n : Nat} (a : Tensor [n, n]) : Tensor [n, n] :=
+  let mu := if n == 0 then 0.0 else a.flat (n * n - 1)
+  let sh := ofFn [n, n] (fun t => if t / n == t % n then a.flat t - mu else a.flat t)
+  let (q, r) := qr sh
+  ofFn [n, n] (fun t => (matmul r q).flat t + (if t / n == t % n then mu else 0.0))
+
+/-- The eigenvalues of the 2 × 2 block at `(i, i)`. -/
+def block2 {n : Nat} (a : Tensor [n, n]) (i : Nat) : (Float × Float) × (Float × Float) :=
+  let p := a.flat (i * n + i)
+  let q := a.flat (i * n + i + 1)
+  let r := a.flat ((i + 1) * n + i)
+  let s := a.flat ((i + 1) * n + i + 1)
+  let tr := 0.5 * (p + s)
+  let disc := 0.25 * (p - s) * (p - s) + q * r
+  if Float.le 0.0 disc then ((tr - Float.sqrt disc, 0.0), (tr + Float.sqrt disc, 0.0))
+  else ((tr, -Float.sqrt (-disc)), (tr, Float.sqrt (-disc)))
+
+/-- The eigenvalues read off a quasi-triangular matrix: 1 × 1 blocks where the subdiagonal vanishes. -/
+def readEig {n : Nat} (a : Tensor [n, n]) (tol : Float) : Array (Float × Float) := Id.run do
+  let mut out : Array (Float × Float) := Array.empty
+  let mut i := 0
+  for _ in List.range n do
+    if i < n then
+      if i + 1 < n && Float.lt tol (Float.abs (a.flat ((i + 1) * n + i))) then
+        let (e1, e2) := block2 a i
+        out := (out.push e1).push e2
+        i := i + 2
+      else
+        out := out.push (a.flat (i * n + i), 0.0)
+        i := i + 1
+  return out
+
+/-- The eigenvalues of a general real matrix (`np.linalg.eigvals`), as `(re, im)` pairs sorted by real
+part, then imaginary part: shifted QR iterations until the matrix is quasi-triangular (complex pairs
+stay as 2 × 2 blocks). For small matrices: each step costs a full QR. -/
+def eigvals {n : Nat} (a0 : Tensor [n, n]) : Array (Float × Float) :=
+  let a := (List.range (200 * n + 200)).foldl (fun acc _ => qrStep acc) a0
+  let a := (List.range 2000).foldl (fun acc _ =>
+    let shifted := ofFn [n, n] (fun t => acc.flat t)
+    let (q, r) := qr shifted
+    matmul r q) a
+  (readEig a 1e-9).qsort (fun x y => Float.lt x.1 y.1 || (x.1 == y.1 && Float.lt x.2 y.2))
+
+/-- The least-squares solution of `a x ≈ b`, `m ≥ n`, through QR (`np.linalg.lstsq`). -/
+def lstsq {m n k : Nat} (a : Tensor [m, n]) (b : Tensor [m, k]) : Tensor [n, k] := Id.run do
+  let (q, r) := qr a
+  let qtb := matmul (transpose q) b
+  let mut x := Array.mkArray (n * k) 0.0
+  for c in List.range k do
+    for i' in List.range n do
+      let i := n - 1 - i'
+      let mut s := qtb.flat (i * k + c)
+      for j in List.range n do
+        if i < j then s := s - r.flat (i * n + j) * x.getD (j * k + c) 0.0
+      x := x.set! (i * k + c) (s / r.flat (i * n + i))
+  return ofArray [n, k] x
+
+/-- The Moore–Penrose pseudo-inverse through the SVD, `m ≥ n` (`np.linalg.pinv`). -/
+def pinv {m n : Nat} (a : Tensor [m, n]) : Tensor [n, m] :=
+  let (u, s, v) := svd a
+  let tol := s.flat 0 * 1e-15 * (Nat.max m n).toFloat
+  let sinv := ofFn [n] (fun i => if Float.lt tol (s.flat i) then 1.0 / s.flat i else 0.0)
+  matmul (ofFn [n, n] (fun t => v.flat t * sinv.flat (t % n))) (transpose u)
+
+/-- The number of singular values above the tolerance (`np.linalg.matrix_rank`), `m ≥ n`. -/
+def matrixRank {m n : Nat} (a : Tensor [m, n]) : Nat :=
+  let (_, s, _) := svd a
+  let tol := s.flat 0 * 2.220446049250313e-16 * (Nat.max m n).toFloat
+  (s.toList.filter (fun x => Float.lt tol x)).length
+
+end Linalg
+
+end Leeai

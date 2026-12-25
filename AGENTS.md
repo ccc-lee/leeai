@@ -7,6 +7,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `src/Leeai.lee` imports everything; `src/Leeai/Shape.lee` shapes (`Shape = List Nat`, `numel`, strides);
   `Tensor.lee` `Tensor s` (row-major `Array Float`, shape only in the type) and its operations;
   `NdArray.lee` NumPy-style extras (`linspace`, `eye`, `concat`, `slice`, masks, `select`, `sort`, `cov`, …);
+  `Linalg.lee` (`det`, `solve`, `inv`, `lu`, `cholesky`, `qr`, `eigh`, `svd`, `eigvals`, `lstsq`, `pinv`; numpy names);
   `Rand.lee` a reproducible PRNG; `Ir.lee` the op IR (`Op`, `Node`), `Op.eval` (reference semantics) and
   `Op.vjp` (reverse rules); `Autograd.lee` the tracing tape (`G` monad, `V s` nodes, `backward`, `gradError`).
   A new op needs: a kernel in `Tensor.lee`, `Op` constructor + `eval` + `vjp` in `Ir.lee`, a `V.*` wrapper, and a
