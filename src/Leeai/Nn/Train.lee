@@ -222,8 +222,8 @@ def emitTrain (tp : Tape) (nP xN yN loss : Nat) (grads : List Nat) (data : IntDa
 /-- Train a model on the store's parameters for `steps` mini-batches of
 `b` examples (shuffled each epoch with `g`), compiled with MLIR. `f x y`
 is the loss of a batch (`y` one-hot). Returns the trained store and every
-step's loss. -/
-def train {d c : Nat} (st : Store) (b : Nat) (data : IntData) (f : V [b, d] → V [b, c] → G (V []))
+step's loss. Runs on target `tg` (`Mlir.Target`). -/
+def trainOn {d c : Nat} (tg : Target) (st : Store) (b : Nat) (data : IntData) (f : V [b, d] → V [b, c] → G (V []))
     (epochs : Nat) (schedule : Schedule) (method : Method) (g : Rng) (base : String) :
     IO (Store × Array Float) := do
   let ((l, xN, yN, gs), tp) := (do
@@ -240,18 +240,28 @@ def train {d c : Nat} (st : Store) (b : Nat) (data : IntData) (f : V [b, d] → 
   let steps := epochs * per
   let lrs := (List.range steps).map schedule
   let src := emitTrain tp st.size xN yN l.id gs data b order lrs method
-  let out ← runModule src base
+  let out ← runModuleOn tg src base
   let losses := out.extract 0 steps
   let (vals, _) := (List.range st.size).foldl (fun (acc : Array (Array Float) × Nat) k =>
     let n := (st.vals.getD k Array.empty).size
     (acc.1.push (out.extract acc.2 (acc.2 + n)), acc.2 + n)) (Array.empty, steps)
   return ({ st with vals := vals }, losses)
 
-/-- `f` evaluated on the store's parameters, compiled with MLIR. -/
-def forward {s : Shape} (st : Store) (f : G (V s)) (base : String) : IO (Tensor s) := do
+/-- `trainOn` the target named by `LEEAI_TARGET` (default the CPU in `f64`). -/
+def train {d c : Nat} (st : Store) (b : Nat) (data : IntData) (f : V [b, d] → V [b, c] → G (V []))
+    (epochs : Nat) (schedule : Schedule) (method : Method) (g : Rng) (base : String) :
+    IO (Store × Array Float) := do
+  trainOn (← Target.fromEnv) st b data f epochs schedule method g base
+
+/-- `f` evaluated on the store's parameters, compiled with MLIR, on target `tg`. -/
+def forwardOn {s : Shape} (tg : Target) (st : Store) (f : G (V s)) (base : String) : IO (Tensor s) := do
   let (v, tp) := f st.recordTape
-  let rs ← run tp [v.id] base
+  let rs ← runOn tg tp [v.id] base
   return Tensor.ofArray s (rs.headD Array.empty)
+
+/-- `forwardOn` the target named by `LEEAI_TARGET`. -/
+def forward {s : Shape} (st : Store) (f : G (V s)) (base : String) : IO (Tensor s) := do
+  forwardOn (← Target.fromEnv) st f base
 
 end Mlir
 

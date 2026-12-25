@@ -1,0 +1,52 @@
+-- The MLIR backend on the other targets: the CPU in f32, and the CPU with matrix products on the
+-- Apple GPU (Metal Performance Shaders). Both agree with the f64 interpreter to f32 rounding.
+-- expect: f32 forward ok
+-- expect: f32 backward ok
+-- expect: f32 conv ok
+-- expect: mps forward ok
+-- expect: mps backward ok
+-- expect: mps conv ok
+import Leeai
+open Leeai
+open Leeai.V
+
+def rnd (s : Shape) (seed : Nat) : Tensor s := (Tensor.randn s 1.0 (Rng.seed seed)).1
+
+def check (tg : Mlir.Target) (name : String) (g : G (List Nat)) : IO Unit := do
+  let (outs, tp) := g.run
+  let d ← Mlir.maxDiffOn tg tp outs s!"build/mps_{tg.name}_{name}"
+  IO.println (if Float.lt d 1e-4 then s!"{tg.name} {name} ok" else s!"{tg.name} {name} FAIL {d}")
+
+def forwardG : G (List Nat) := do
+  let x ← leaf (rnd [8, 16] 1)
+  let w ← leaf (rnd [16, 12] 2)
+  let b ← leaf (rnd [12] 3)
+  let h ← gelu (← addRow (← matmul x w) b)
+  let w2 ← leaf (rnd [12, 5] 4)
+  let o ← softmax (← matmul h w2)
+  let ls ← logSoftmax (← matmul h w2)
+  return [o.id, ls.id]
+
+def backwardG : G (List Nat) := do
+  let x ← leaf (rnd [6, 10] 5)
+  let w ← leaf (rnd [10, 7] 6)
+  let w2 ← leaf (rnd [7, 3] 7)
+  let h ← tanh (← matmul x w)
+  let o ← logSoftmax (← matmul h w2)
+  let l ← sum (← pick o (Ix.ofList 6 [0, 1, 2, 0, 1, 2]))
+  gradNodes l [w.id, w2.id]
+
+def convG : G (List Nat) := do
+  let x ← leaf (rnd [2, 1, 6, 6] 8)
+  let k ← leaf (rnd [2, 1, 3, 3] 9)
+  let y ← maxPool2d 2 (← relu (← conv2d 1 0 x k))
+  let f ← flattenBatch y
+  let w ← leaf (rnd [8, 3] 10)
+  let l ← sum (← square (← matmul f w))
+  gradNodes l [k.id, w.id]
+
+def main : IO Unit := do
+  for tg in [Mlir.Target.f32, .mps] do
+    check tg "forward" forwardG
+    check tg "backward" backwardG
+    check tg "conv" convG

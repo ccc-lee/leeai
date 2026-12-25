@@ -269,6 +269,7 @@ def nodeLines (tp : Tape) (i : Nat) : List String :=
   | .matmul =>
     [s!"  %{res}_e = tensor.empty() : {ty s}", s!"  %{res}_c = arith.constant 0.0 : f64",
      s!"  %{res}_f = linalg.fill ins(%{res}_c : f64) outs(%{res}_e : {ty s}) -> {ty s}",
+     s!"  // leeai.matmul %{res} {x} {arg 1} {sx.getD 0 0} {sx.getD 1 0} {s.getD 1 0}",
      s!"  %{res} = linalg.matmul ins({x}, {arg 1} : {ty sx}, {ty sy}) outs(%{res}_f : {ty s}) -> {ty s}"]
   | .transpose =>
     [s!"  %{res}_e = tensor.empty() : {ty s}",
@@ -515,6 +516,71 @@ def emit (tp : Tape) (outs : List Nat) : String :=
     "func.func @main() {"] ++ consts ++ [call] ++ prints ++ ["  return", "}"]
   joinA "\n" (graph ++ main).toArray ++ "\n"
 
+/-- Where an MLIR program runs: the CPU in `f64` (agrees with the interpreter to rounding), the CPU in
+`f32`, or the CPU in `f32` with matrix products on the GPU through Metal Performance Shaders (Apple GPUs
+have no `f64`). `LEEAI_TARGET` (`cpu`, `f32`, `mps`) picks it for `run`, `train` and `forward`. -/
+inductive Target where
+  | cpu
+  | f32
+  | mps
+  deriving BEq, Repr
+
+def Target.ofString (s : String) : Target :=
+  if s == "mps" then .mps else if s == "f32" then .f32 else .cpu
+
+def Target.name : Target → String
+  | .cpu => "cpu"
+  | .f32 => "f32"
+  | .mps => "mps"
+
+/-- The target named by `LEEAI_TARGET` (default `cpu`). -/
+def Target.fromEnv : IO Target := do
+  return Target.ofString ((← IO.getEnv "LEEAI_TARGET").getD "cpu")
+
+def has (l pat : String) : Bool := (l.splitOn pat).length > 1
+
+/-- A line of an `f64` program in `f32`: types, the constants beyond `f32`'s range, and printing (each
+result is widened to `f64` before its 64 bits are printed). -/
+def f32Line (l : String) : List String :=
+  if has l " = arith.bitcast " && has l ": f64 to i64" then
+    let parts := l.splitOn " = arith.bitcast "
+    let lhs := parts.getD 0 ""
+    let x := ((parts.getD 1 "").splitOn " : ").getD 0 ""
+    [s!"{lhs}w = arith.extf {x} : f32 to f64", s!"{lhs} = arith.bitcast {lhs.trim}w : f64 to i64"]
+  else [((l.replace "f64" "f32").replace "1.0e300" "3.0e38").replace "0xFFF0000000000000" "0xFF800000"]
+
+/-- The matrix product marked by `// leeai.matmul %r %a %b m k n` as a call of the MPS runtime. -/
+def mpsLines (marker : String) : List String :=
+  let w := (marker.trim.splitOn " ").filter (fun t => !t.isEmpty)
+  let r := ai w 2
+  let a := ai w 3
+  let b := ai w 4
+  let tA := s!"{ai w 5}x{ai w 6}xf32"
+  let tB := s!"{ai w 6}x{ai w 7}xf32"
+  let tC := s!"{ai w 5}x{ai w 7}xf32"
+  let dyn := "memref<?x?xf32>"
+  [s!"  {r}_ma = bufferization.to_buffer {a} read_only : tensor<{tA}> to memref<{tA}>",
+   s!"  {r}_mb = bufferization.to_buffer {b} read_only : tensor<{tB}> to memref<{tB}>",
+   s!"  {r}_mc = memref.alloc() : memref<{tC}>",
+   s!"  {r}_da = memref.cast {r}_ma : memref<{tA}> to {dyn}",
+   s!"  {r}_db = memref.cast {r}_mb : memref<{tB}> to {dyn}",
+   s!"  {r}_dc = memref.cast {r}_mc : memref<{tC}> to {dyn}",
+   s!"  func.call @leeai_mps_matmul({r}_da, {r}_db, {r}_dc) : ({dyn}, {dyn}, {dyn}) -> ()",
+   s!"  {r} = bufferization.to_tensor {r}_mc restrict writable : memref<{tC}> to tensor<{tC}>"]
+
+def mpsDecl : String :=
+  "func.func private @leeai_mps_matmul(memref<?x?xf32>, memref<?x?xf32>, memref<?x?xf32>) attributes {llvm.emit_c_interface}"
+
+/-- An `f64` program written by `emit` or `train` for the target. -/
+def retarget (tg : Target) (src : String) : String :=
+  if tg == .cpu then src else
+  let step := fun (acc : Array String × Bool) (l : String) =>
+    if acc.2 && has l "= linalg.matmul " then (acc.1, false)
+    else if tg == .mps && has l "// leeai.matmul " then (acc.1 ++ (mpsLines l).toArray, true)
+    else (acc.1 ++ (f32Line l).toArray, acc.2)
+  let init : Array String := if tg == .mps then #[mpsDecl] else #[]
+  joinA "\n" ((src.splitOn "\n").foldl step (init, false)).1
+
 /-- The directory of `mlir-opt` and `mlir-runner`. -/
 def binDir : IO String := do
   return (← IO.getEnv "LEEAI_MLIR_BIN").getD "/opt/homebrew/opt/llvm/bin"
@@ -534,27 +600,46 @@ def pipeline : List String :=
 def bitsOf (s : String) : Nat :=
   if s.startsWith "-" then 18446744073709551616 - (s.drop 1).toNat?.getD 0 else s.toNat?.getD 0
 
-/-- Lower and run a module written by `emit`; the printed doubles. `base`
+/-- The MPS runtime library (`runtime/mps/leeai_mps.m` under `LEEAI_HOME`, default the current
+directory), built with the system clang into `build/` when missing or older than its source. -/
+def mpsLib : IO String := do
+  let home := (← IO.getEnv "LEEAI_HOME").getD "."
+  let src := home ++ "/runtime/mps/leeai_mps.m"
+  let out := home ++ "/build/libleeai_mps.dylib"
+  let script := s!"mkdir -p {home}/build && ( [ {out} -nt {src} ] || /usr/bin/clang -O2 -fobjc-arc -dynamiclib -isysroot \"$(xcrun --show-sdk-path)\" -framework Metal -framework MetalPerformanceShaders -framework Foundation {src} -o {out} ) && cd {home}/build && pwd"
+  let dir ← runCmd "sh" ["-c", script]
+  return dir.trim ++ "/libleeai_mps.dylib"
+
+/-- Lower and run a module written by `emit` on target `tg`; the printed values. `base`
 names the files written (`base.mlir`, `base.ll.mlir`). -/
-def runModule (src base : String) : IO (Array Float) := do
+def runModuleOn (tg : Target) (src base : String) : IO (Array Float) := do
   let bin ← binDir
   let lib ← libDir
-  match ← IO.FS.writeFile (base ++ ".mlir") src with
+  match ← IO.FS.writeFile (base ++ ".mlir") (retarget tg src) with
   | .ok _ => pure ()
   | .error e => die (toString e)
+  let extra ← if tg == .mps then do return "," ++ (← mpsLib) else pure ""
   let _ ← runCmd (bin ++ "/mlir-opt") ([base ++ ".mlir"] ++ pipeline ++ ["-o", base ++ ".ll.mlir"])
   let out ← runCmd (bin ++ "/mlir-runner") [base ++ ".ll.mlir", "-O3", "-e", "main", "-entry-point-result=void",
-    s!"-shared-libs={lib}/libmlir_runner_utils.dylib,{lib}/libmlir_c_runner_utils.dylib"]
+    s!"-shared-libs={lib}/libmlir_runner_utils.dylib,{lib}/libmlir_c_runner_utils.dylib{extra}"]
   return (out.lines.filter (fun l => !l.trim.isEmpty)).toArray.map (fun l => Float.ofBits (bitsOf l.trim))
 
-/-- Compute nodes `outs` of the tape with MLIR. -/
-def run (tp : Tape) (outs : List Nat) (base : String) : IO (List (Array Float)) := do
-  let flat ← runModule (emit tp outs) base
+/-- `runModuleOn` on the target named by `LEEAI_TARGET`. -/
+def runModule (src base : String) : IO (Array Float) := do
+  runModuleOn (← Target.fromEnv) src base
+
+/-- Compute nodes `outs` of the tape with MLIR on target `tg`. -/
+def runOn (tg : Target) (tp : Tape) (outs : List Nat) (base : String) : IO (List (Array Float)) := do
+  let flat ← runModuleOn tg (emit tp outs) base
   let shape := fun (i : Nat) => (tp.nodes.getD i default).shape
   let r := outs.foldl (fun (acc : List (Array Float) × Nat) i =>
     let n := (shape i).numel
     (acc.1 ++ [flat.extract acc.2 (acc.2 + n)], acc.2 + n)) ([], 0)
   return r.1
+
+/-- Compute nodes `outs` of the tape with MLIR on the target named by `LEEAI_TARGET`. -/
+def run (tp : Tape) (outs : List Nat) (base : String) : IO (List (Array Float)) := do
+  runOn (← Target.fromEnv) tp outs base
 
 end Mlir
 
@@ -564,12 +649,17 @@ namespace Leeai.Mlir
 
 /-- The largest difference between MLIR's and the interpreter's values of
 the nodes `outs`, relative to `max 1 |interpreter|`. -/
-def maxDiff (tp : Tape) (outs : List Nat) (base : String) : IO Float := do
-  let rs ← run tp outs base
+def maxDiffOn (tg : Target) (tp : Tape) (outs : List Nat) (base : String) : IO Float := do
+  let rs ← runOn tg tp outs base
   let ds := (outs.zip rs).map (fun (p : Nat × Array Float) =>
     let ref := tp.vals.getD p.1 Array.empty
     if ref.size != p.2.size then Float.inf else
     (ref.zipWith p.2 (fun a b => Float.abs (a - b) / Float.max 1.0 (Float.abs a))).foldl Float.max 0.0)
   return ds.foldl Float.max 0.0
+
+
+/-- `maxDiffOn` on the CPU in `f64`. -/
+def maxDiff (tp : Tape) (outs : List Nat) (base : String) : IO Float :=
+  maxDiffOn .cpu tp outs base
 
 end Leeai.Mlir

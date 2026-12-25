@@ -1,0 +1,57 @@
+-- needs: data/mnist (scripts/get-mnist.sh)
+-- The MNIST MLP (784-64-10) and LeNet trained through MLIR on three targets: the CPU in f64, the CPU in
+-- f32, and the Apple GPU (matrix products on Metal Performance Shaders, f32). Same data, initialization
+-- and batch order as mnist_mlir.lee and lenet.lee; times go to stderr.
+import Leeai
+open Leeai
+
+structure Net where
+  l1 : Linear 784 64
+  l2 : Linear 64 10
+
+def Net.init : Init Net := do
+  let l1 ← Linear.init 784 64
+  let l2 ← Linear.init 64 10
+  return ⟨l1, l2⟩
+
+def Net.apply {n : Nat} (m : Net) (x : V [n, 784]) : G (V [n, 10]) := do
+  m.l2.apply (← V.relu (← m.l1.apply x))
+
+def epochLosses (ls : Array Float) : List Float :=
+  (List.range 4).map (fun e => (ls.extract (e * 40) (e * 40 + 40)).foldl (· + ·) 0.0 / 40.0)
+
+def falls (l : List Float) : Bool := (l.zip (l.drop 1)).all (fun p => Float.lt p.2 p.1)
+
+def main : IO Unit := do
+  let train ← Dataset.mnist "data/mnist/train-images-idx3-ubyte" "data/mnist/train-labels-idx1-ubyte" 2000
+  let test ← Dataset.mnist "data/mnist/t10k-images-idx3-ubyte" "data/mnist/t10k-labels-idx1-ubyte" 1000
+  let data := IntData.ofDataset train 255.0 10
+  let mut accs : Array Float := #[]
+  for tg in [Mlir.Target.cpu, .f32, .mps] do
+    let t0 ← IO.monoMsNow
+    let (m, st) := Net.init.run 0
+    let (st, ls) ← Mlir.trainOn tg st 50 data (fun x y => do crossEntropyOneHot (← m.apply x) y) 4
+      (Schedule.constant 2e-3) Method.adamDefault (Rng.seed 1) s!"build/mnist_mps_{tg.name}"
+    let logits ← Mlir.forwardOn tg st (do m.apply (← V.const test.x)) s!"build/mnist_mps_{tg.name}_test"
+    let acc := accuracy logits test.y
+    let t1 ← IO.monoMsNow
+    IO.eprintln s!"mlp {tg.name}: epoch losses {(epochLosses ls).map (fmt · 3)}, accuracy {fmt acc 3}, {t1 - t0} ms"
+    IO.println s!"mlp {tg.name}: loss falls {falls (epochLosses ls)}, accuracy ≥ 85% {decide (0.85 ≤ acc)}"
+    accs := accs.push acc
+  IO.println s!"mlp targets agree within 1%: {decide (Float.abs (accs.getD 0 0 - accs.getD 2 0) ≤ 0.01)}"
+  let t0 ← IO.monoMsNow
+  let (m, st) := LeNet.init.run 0
+  let (st, ls) ← Mlir.trainOn .mps st 50 data
+    (fun (x : V [50, 784]) y => do crossEntropyOneHot (← m.apply (← V.reshape x [50, 1, 28, 28] (by decide))) y)
+    4 (Schedule.constant 2e-3) Method.adamDefault (Rng.seed 1) "build/lenet_mps"
+  let logits ← Mlir.forwardOn .mps st (do
+    m.apply (← V.reshape (← V.const test.x) [1000, 1, 28, 28] (by decide))) "build/lenet_mps_test"
+  let acc := accuracy logits test.y
+  let t1 ← IO.monoMsNow
+  IO.eprintln s!"lenet mps: epoch losses {(epochLosses ls).map (fmt · 3)}, accuracy {fmt acc 3}, {t1 - t0} ms"
+  IO.println s!"lenet mps: loss falls {falls (epochLosses ls)}, accuracy ≥ 90% {decide (0.9 ≤ acc)}"
+-- expect: mlp cpu: loss falls true, accuracy ≥ 85% true
+-- expect: mlp f32: loss falls true, accuracy ≥ 85% true
+-- expect: mlp mps: loss falls true, accuracy ≥ 85% true
+-- expect: mlp targets agree within 1%: true
+-- expect: lenet mps: loss falls true, accuracy ≥ 90% true

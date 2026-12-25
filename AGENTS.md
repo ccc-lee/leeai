@@ -29,7 +29,10 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Mlir.lee`: `Mlir.emit tp outs` (a tape → `@graph` in linalg/tensor/arith/math + `@main` with the values as
   `dense` constants, printing results as i64 bits), `Mlir.run`/`maxDiff` (mlir-opt + mlir-runner from
   `LEEAI_MLIR_BIN`, default `/opt/homebrew/opt/llvm/bin`, LLVM 22). A new op needs a `nodeLines` case and a line in
-  `tests/mlir.lee`. Every SSA name inside a node starts with `%n{i}`: give each helper its own suffix.
+  `tests/mlir.lee`. `Mlir.Target` (`cpu` f64 default, `f32`, `mps`; `LEEAI_TARGET`, or `runOn`/`trainOn`/`forwardOn`):
+  `retarget` rewrites the f64 text line by line; `mps` replaces each `linalg.matmul` (marked by a `// leeai.matmul`
+  comment line) with a call into `runtime/mps/leeai_mps.m`, built by `/usr/bin/clang` into `build/` (`tests/mps.lee`).
+  Every SSA name inside a node starts with `%n{i}`: give each helper its own suffix.
   `gradNodes loss wrt` (Autograd) appends the backward pass as IR (with the `…Back` ops; `tests/gradir.lee`).
   `Nn/Train.lee`: `Mlir.train` compiles a whole training run (batches from an `IntData`, forward, backward, the
   optimizer, an `scf.for` over the steps) to one program; `Mlir.forward` evaluates a model through MLIR. `IntData` can hold token sequences (`xVocab`, `yLen`,
