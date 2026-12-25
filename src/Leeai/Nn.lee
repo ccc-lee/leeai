@@ -1,6 +1,7 @@
 /-! leeai.nn: neural networks — parameters and layers (`Linear`, `Conv2d`, `LeNet`), losses, optimizers and
 schedules, training compiled to MLIR, and model files (safetensors, PyTorch `.pt`). -/
 import Leeai.Nn.Layers
+import Leeai.Nn.Norm
 import Leeai.Nn.Optim
 import Leeai.Nn.Train
 import Leeai.Nn.Safetensors

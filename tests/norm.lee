@@ -1,0 +1,45 @@
+-- Normalization layers: rows come out with mean 0 and variance 1, gradients match central differences,
+-- and the ops compile through MLIR (a whole ResNet-8 forward pass included).
+-- expect: layernorm mean 0 var 1: true true
+-- expect: grad normRows ok
+-- expect: grad batchnorm ok
+-- expect: grad groupnorm ok
+-- expect: mlir batchnorm ok
+-- expect: resnet logits [2, 10], mlir ok
+import Leeai
+open Leeai
+
+def rnd (s : Shape) (seed : Nat) : Tensor s := (Tensor.randn s 1.0 (Rng.seed seed)).1
+
+def okGrad (name : String) (e : Float) : String := if Float.lt e 1e-5 then s!"grad {name} ok" else s!"grad {name} FAIL {e}"
+
+def main : IO Unit := do
+  let (m, st) := (LayerNorm.init 6).run 0
+  let y := forwardWith st (do m.apply (← V.const (rnd [3, 6] 1)))
+  let rows := (List.range 3).map (fun i => y.row i)
+  IO.println s!"layernorm mean 0 var 1: {rows.all (fun r => Float.lt (Float.abs r.mean) 1e-9)} {rows.all (fun r => Float.lt (Float.abs (r.var 0 - 1.0)) 1e-3)}"
+  let w := rnd [3, 5] 2
+  IO.println (okGrad "normRows" (gradError (fun x => do
+    let n ← normRows 1e-5 x
+    V.sum (← V.mul n (← V.const w))) (rnd [3, 5] 3)))
+  let w4 := rnd [3, 2, 2, 2] 4
+  IO.println (okGrad "batchnorm" (gradError (fun x => do
+    let t : V [2, 3, 2, 2] ← V.permute [1, 0, 2, 3] x
+    let r : V [2, 12] ← V.op1 .reshape t [2, 12]
+    let n ← normRows 1e-5 r
+    let n4 : V [2, 3, 2, 2] ← V.op1 .reshape n [2, 3, 2, 2]
+    let b : V [3, 2, 2, 2] ← V.permute [1, 0, 2, 3] n4
+    V.sum (← V.mul b (← V.const w4))) (rnd [3, 2, 2, 2] 5)))
+  IO.println (okGrad "groupnorm" (gradError (fun x => do
+    let r : V [6, 4] ← V.op1 .reshape x [6, 4]
+    let n ← normRows 1e-5 r
+    let n4 : V [3, 4, 1, 2] ← V.op1 .reshape n [3, 4, 1, 2]
+    V.sum (← V.mul n4 (← V.const (rnd [3, 4, 1, 2] 6)))) (rnd [3, 4, 1, 2] 7)))
+  let (bnm, st3) := (BatchNorm2d.init 3).run 0
+  let (v, tp) := (do bnm.apply (← V.const (rnd [2, 3, 4, 4] 8))) st3.tape
+  let d ← Mlir.maxDiff tp [v.id] "build/norm_bn"
+  IO.println (if Float.lt d 1e-10 then "mlir batchnorm ok" else s!"mlir batchnorm FAIL {d}")
+  let (net, st4) := (ResNet.init 2).run 0
+  let (o, tp4) := (do net.apply (← V.const (rnd [2, 3, 32, 32] 9))) st4.tape
+  let d4 ← Mlir.maxDiff tp4 [o.id] "build/norm_resnet"
+  IO.println s!"resnet logits {Shape.toString [2, 10]}, {if Float.lt d4 1e-9 then "mlir ok" else "mlir FAIL"}"

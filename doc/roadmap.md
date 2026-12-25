@@ -77,7 +77,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.20 | world I（`ai/world`）：`Space`（離散、box）、純函數環境 CartPole-v1、FrozenLake-v1（打滑）、像 `gym.make` 的有狀態介面（`IO.Ref`）、文字渲染與瀏覽器動畫（HTML）；同樣的動作序列下 CartPole 軌跡與 gymnasium 相同；FrozenLake 的表格 Q-learning | ⬜ |
 | v0.21 | world II：策略梯度（REINFORCE 加基準線）與 PPO（GAE、clip、觀測正規化），網路用 nn（批次損失可走 MLIR）；CartPole 達到 500 步上限；學習曲線用 plot 畫；gymnasium 橋接（需要互動式子行程，若 Lee 沒有就寫進 lee-requests） | ⬜ |
 | v0.22 | 數值工具 `Leeai.Numerics`（`sci/tensor` 的 Numerics／Sparse，NumPy／SciPy 的名稱）：複數 `Cx`；`fft`／`ifft`（2 的冪用 radix-2，否則直接求和）、`rfftFreq`；`convolve`（full／same／valid）；`trapezoid`、`simpson`；`polyfit`（Vandermonde 加 `lstsq`）、`polyval`；`interp`；`cdist`；CSR 稀疏矩陣 `Csr m n`（`ofDense`、`toDense`、`mulVec`、`mulDense`、`transpose`）；`tests/numerics.lee` 與 numpy／scipy 相同。一般複數矩陣沒有做：複數特徵值由 `Linalg.eigvals` 給出 | ✅ |
-| v0.23 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout 層、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |
+| v0.23 | 正規化與殘差（`Nn/Norm.lee`，全部由既有的 IR 運算組成，所以自動有梯度與 MLIR）：`normRows`、`LayerNorm`、`BatchNorm2d`（訓練模式：用該批的統計量）、`GroupNorm`、`mulChannel`、殘差區塊 `ResBlock`、降採樣區塊 `DownBlock`（1×1 strided 捷徑）、`ResNet`（ResNet-8）；`Dataset.cifar10`、`scripts/get-cifar10.sh`；`tests/norm.lee`（梯度與中央差分相同，整個 ResNet 前向經 MLIR 與直譯器相同）；`examples/resnet.lee`：500 張 CIFAR-10、6 個 epoch，損失 2.248→1.745，測試準確率 0.314（機率 0.1），73 秒，峰值 1.5 GB。資料嵌在 MLIR 文字裡，2000 張會讓 Lee 執行期在釋放長串列時 stack 溢位（lee-requests #12；`Mlir.joinA` 已改成不建長串列） | ✅ |
 | v0.24 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
 | v0.25 | 字元級 GPT：多頭、多層、temperature、top-k 取樣（單頭版本已在 `examples/gpt.lee`） | 🔶 |
 | v0.26 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |

@@ -15,13 +15,10 @@ namespace Leeai
 
 namespace Mlir
 
-/-- `xs` joined by `sep`, in linear time (appending to a long string copies
-it, so long joins go through one list of characters). -/
+/-- `xs` joined by `sep`, in linear time: the accumulator is the only reference to its string, so `++`
+appends in place (no long `List Char`: freeing one overflows the runtime's stack). -/
 def joinA (sep : String) (xs : Array String) : String :=
-  let sl := sep.toList
-  match xs.toList with
-  | [] => ""
-  | x :: rest => String.mk (x.toList ++ rest.foldr (fun y acc => sl ++ y.toList ++ acc) [])
+  (xs.foldl (fun (acc : String × Bool) x => (if acc.2 then acc.1 ++ sep ++ x else acc.1 ++ x, true)) ("", false)).1
 
 /-- A float as an MLIR literal (always with a decimal point). -/
 def lit (x : Float) : String :=

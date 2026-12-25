@@ -113,6 +113,15 @@ def Dataset.mnist (images labels : String) (n : Nat) : IO (Dataset n 784) := do
     die s!"{images} or {labels} is not an IDX file"
     return ⟨Tensor.zeros _, ⟨Array.empty⟩⟩
 
+/-- CIFAR-10 from a binary batch file (`data_batch_k.bin`, `test_batch.bin`: records of a label byte and
+3072 pixel bytes, the red, green and blue 32 × 32 planes), the first `n` records, pixels in [0, 1]. -/
+def Dataset.cifar10 (path : String) (n : Nat) : IO (Dataset n 3072) := do
+  let b ← readBytesAt path 0 (n * 3073)
+  if b.size < n * 3073 then die s!"{path} has fewer than {n} records"
+  let x := Tensor.ofFn [n, 3072] (fun k => (b.getD ((k / 3072) * 3073 + 1 + k % 3072) 0).toNat.toFloat / 255.0)
+  let y : Ix n := ⟨(Array.range n).map (fun i => (b.getD (i * 3073) 0).toNat)⟩
+  return ⟨x, y⟩
+
 /-- The examples at positions `idx` (a mini-batch of size `b`). -/
 def Dataset.batch {n d : Nat} (ds : Dataset n d) (b : Nat) (idx : Array Nat) : Dataset b d :=
   let ix : Ix b := ⟨idx⟩

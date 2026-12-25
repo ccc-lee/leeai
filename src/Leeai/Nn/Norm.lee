@@ -1,0 +1,163 @@
+/-! Normalization and residual networks: `LayerNorm`, `BatchNorm2d`, `GroupNorm`, residual blocks and a
+small ResNet for 32 × 32 images. Everything is built from existing IR ops (reshape, permute, broadcast,
+sums, `sqrt`, `div`), so gradients and MLIR compilation come for free. `BatchNorm2d` always uses the
+statistics of the batch it sees (training mode; no running averages). -/
+import Leeai.Nn.Layers
+
+namespace Leeai
+
+open Leeai.V
+
+/-- Each row of `x : [m, d]` shifted and scaled to mean 0 and (biased) variance 1; `eps` is added to the
+variance. -/
+def normRows {m d : Nat} (eps : Float) (x : V [m, d]) : G (V [m, d]) := do
+  let s : V [m] ← V.sumAxis 1 x
+  let mu ← V.scale (1.0 / d.toFloat) s
+  let mu2 : V [m, 1] ← V.op1 .reshape mu [m, 1]
+  let mub ← V.broadcast mu2 [m, d]
+  let xc ← V.sub x mub
+  let sq ← V.square xc
+  let vs : V [m] ← V.sumAxis 1 sq
+  let var ← V.scale (1.0 / d.toFloat) vs
+  let sd ← V.sqrt (← V.addScalar eps var)
+  let sd2 : V [m, 1] ← V.op1 .reshape sd [m, 1]
+  let sdb ← V.broadcast sd2 [m, d]
+  V.div xc sdb
+
+/-- Multiply channel `k` of `a : [n, c, h, w]` by `g[k]`. -/
+def mulChannel {n c h w : Nat} (a : V [n, c, h, w]) (g : V [c]) : G (V [n, c, h, w]) := do
+  let r : V [c, 1, 1] ← V.op1 .reshape g [c, 1, 1]
+  let gb ← V.broadcast r [n, c, h, w]
+  V.mul a gb
+
+/-- Layer normalization over the last axis, with learned scale and shift (`nn.LayerNorm(d)`). -/
+structure LayerNorm (d : Nat) where
+  g : P [d]
+  b : P [d]
+
+def LayerNorm.init (d : Nat) : Init (LayerNorm d) := do
+  let g ← param (Tensor.ones [d])
+  let b ← param (Tensor.zeros [d])
+  return ⟨g, b⟩
+
+def LayerNorm.apply {n d : Nat} (l : LayerNorm d) (x : V [n, d]) : G (V [n, d]) := do
+  let y ← normRows 1e-5 x
+  let gb ← V.broadcast l.g.v [n, d]
+  V.addRow (← V.mul y gb) l.b.v
+
+/-- Batch normalization of `[n, c, h, w]` per channel over the batch and the pixels (`nn.BatchNorm2d(c)`
+in training mode). -/
+structure BatchNorm2d (c : Nat) where
+  g : P [c]
+  b : P [c]
+
+def BatchNorm2d.init (c : Nat) : Init (BatchNorm2d c) := do
+  let g ← param (Tensor.ones [c])
+  let b ← param (Tensor.zeros [c])
+  return ⟨g, b⟩
+
+def BatchNorm2d.apply {n c h w : Nat} (l : BatchNorm2d c) (x : V [n, c, h, w]) : G (V [n, c, h, w]) := do
+  let t : V [c, n, h, w] ← V.permute [1, 0, 2, 3] x
+  let r : V [c, n * h * w] ← V.op1 .reshape t [c, n * h * w]
+  let y ← normRows 1e-5 r
+  let y4 : V [c, n, h, w] ← V.op1 .reshape y [c, n, h, w]
+  let back : V [n, c, h, w] ← V.permute [1, 0, 2, 3] y4
+  V.addChannel (← mulChannel back l.g.v) l.b.v
+
+/-- Group normalization with `g` groups of `k` channels (`nn.GroupNorm(g, g * k)`). -/
+structure GroupNorm (g k : Nat) where
+  gamma : P [g * k]
+  beta : P [g * k]
+
+def GroupNorm.init (g k : Nat) : Init (GroupNorm g k) := do
+  let a ← param (Tensor.ones [g * k])
+  let b ← param (Tensor.zeros [g * k])
+  return ⟨a, b⟩
+
+def GroupNorm.apply {n g k h w : Nat} (l : GroupNorm g k) (x : V [n, g * k, h, w]) : G (V [n, g * k, h, w]) := do
+  let r : V [n * g, k * h * w] ← V.op1 .reshape x [n * g, k * h * w]
+  let y ← normRows 1e-5 r
+  let y4 : V [n, g * k, h, w] ← V.op1 .reshape y [n, g * k, h, w]
+  V.addChannel (← mulChannel y4 l.gamma.v) l.beta.v
+
+/-! ## A small ResNet for 32 × 32 RGB images -/
+
+/-- conv 3×3 → batch norm (the same spatial size). -/
+structure ConvBn (c o : Nat) where
+  conv : Conv2d c o 3
+  bn : BatchNorm2d o
+
+def ConvBn.init (c o : Nat) : Init (ConvBn c o) := do
+  let conv ← Conv2d.init c o 3
+  let bn ← BatchNorm2d.init o
+  return ⟨conv, bn⟩
+
+/-- `relu (x + bn (conv (relu (bn (conv x)))))`: a residual block that keeps the shape `[n, c, h, h]`. -/
+structure ResBlock (c : Nat) where
+  a : ConvBn c c
+  b : ConvBn c c
+
+def ResBlock.init (c : Nat) : Init (ResBlock c) := do
+  let a ← ConvBn.init c c
+  let b ← ConvBn.init c c
+  return ⟨a, b⟩
+
+/-- A residual block that halves the size and changes the channels: the shortcut is a strided 1×1 conv. -/
+structure DownBlock (c o : Nat) where
+  a : Conv2d c o 3
+  abn : BatchNorm2d o
+  b : ConvBn o o
+  down : Conv2d c o 1
+
+def DownBlock.init (c o : Nat) : Init (DownBlock c o) := do
+  let a ← Conv2d.init c o 3
+  let abn ← BatchNorm2d.init o
+  let b ← ConvBn.init o o
+  let down ← Conv2d.init c o 1
+  return ⟨a, abn, b, down⟩
+
+/-- ResNet-8 for CIFAR-10 sized input: a 3×3 stem (`w` channels), a residual block at 32 × 32, down
+blocks to 16 × 16 (`2w`) and 8 × 8 (`4w`), global average pooling and a linear classifier. -/
+structure ResNet (w : Nat) where
+  stem : ConvBn 3 w
+  r1 : ResBlock w
+  d2 : DownBlock w (2 * w)
+  d3 : DownBlock (2 * w) (4 * w)
+  fc : Linear (4 * w) 10
+
+def ResNet.init (w : Nat) : Init (ResNet w) := do
+  let stem ← ConvBn.init 3 w
+  let r1 ← ResBlock.init w
+  let d2 ← DownBlock.init w (2 * w)
+  let d3 ← DownBlock.init (2 * w) (4 * w)
+  let fc ← Linear.init (4 * w) 10
+  return ⟨stem, r1, d2, d3, fc⟩
+
+def ResNet.apply {n w : Nat} (m : ResNet w) (x : V [n, 3, 32, 32]) : G (V [n, 10]) := do
+  let s0 : V [n, w, 32, 32] ← m.stem.conv.apply 1 1 x
+  let s ← V.relu (← m.stem.bn.apply s0)
+  -- residual block at 32 × 32
+  let a0 : V [n, w, 32, 32] ← m.r1.a.conv.apply 1 1 s
+  let a ← V.relu (← m.r1.a.bn.apply a0)
+  let b0 : V [n, w, 32, 32] ← m.r1.b.conv.apply 1 1 a
+  let b ← m.r1.b.bn.apply b0
+  let r1 ← V.relu (← V.add b s)
+  -- down to 16 × 16
+  let c0 : V [n, 2 * w, 16, 16] ← m.d2.a.apply 2 1 r1
+  let c ← V.relu (← m.d2.abn.apply c0)
+  let d0 : V [n, 2 * w, 16, 16] ← m.d2.b.conv.apply 1 1 c
+  let d ← m.d2.b.bn.apply d0
+  let sc2 : V [n, 2 * w, 16, 16] ← m.d2.down.apply 2 0 r1
+  let r2 ← V.relu (← V.add d sc2)
+  -- down to 8 × 8
+  let e0 : V [n, 4 * w, 8, 8] ← m.d3.a.apply 2 1 r2
+  let e ← V.relu (← m.d3.abn.apply e0)
+  let f0 : V [n, 4 * w, 8, 8] ← m.d3.b.conv.apply 1 1 e
+  let f ← m.d3.b.bn.apply f0
+  let sc3 : V [n, 4 * w, 8, 8] ← m.d3.down.apply 2 0 r2
+  let r3 ← V.relu (← V.add f sc3)
+  let p : V [n, 4 * w, 1, 1] ← V.avgPool2d 8 r3
+  let flat : V [n, 4 * w] ← V.op1 .reshape p [n, 4 * w]
+  m.fc.apply flat
+
+end Leeai

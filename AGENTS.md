@@ -52,7 +52,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Memory (8 GB, the user's machine froze once): run heavy commands under `scripts/memcap.sh MB cmd…` (kills the
   process tree above MB; `MEMCAP_REPORT=1` prints the peak); `test.sh` caps every step at `LEEAI_MEM_MB` (3000) and runs
   `lee test -j 2`. Never run several heavy jobs (training examples, test suites, sub-agents running `lee test`) at once.
-  MLIR training embeds the data as text constants: keep it to a few million numbers (2000 CIFAR images crashed).
+  MLIR training embeds the data as text constants: keep it to a few million numbers (`examples/resnet.lee`: 500
+  CIFAR images, peak 1.5 GB).
 - Never edit the lee repo: write needs into `doc/lee-requests.md` and work around them.
 - Machine: 8 GB iMac, no NVIDIA GPU. Datasets and weights may be downloaded without asking (user, 2026-12-25);
   ask before installing MLIR/LLVM/GPU toolchains. Data goes in `data/` (gitignored).
@@ -78,6 +79,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `throw`: use `die`.
 - Interpolated strings: no string literals inside `{…}` (use a helper), `\{` fails after some interpolations
   (use `{lb}`); no local functions `let f (x : T) := …` (write `let f := fun (x : T) => …`).
-- Long strings: never build them with `++`/`intercalate` (each append copies: quadratic); use `Mlir.joinA`.
+- Long strings: `acc ++ x` is in place (linear) when `acc` is the only reference (a fold's accumulator); `Mlir.joinA`
+  joins that way. Never build a huge `List Char` (or other multi-million-element list): the runtime frees it
+  recursively and overflows its stack (Bus error in `lee_free_shell`; lee-requests #12).
 - Shape equalities with variables (`numel [1, t * v] = numel [t, v]`): `show 1 * (t * v * 1) = t * (v * 1); ring`.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.
