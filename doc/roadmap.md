@@ -67,23 +67,24 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.10 | MLIR 後端 II：反向傳播也成為 IR（`gradNodes` 以既有運算加上 `…Back` 運算產生梯度節點，`tests/gradir.lee` 與 `backward` 完全相同，`tests/mlir.lee` 編譯後也相同）；整個訓練（取批次、前向、反向、SGD／Adam／AdamW 更新）編譯成一個帶 `scf.for` 的 MLIR 程式（`Leeai.Mlir.train`，`tests/mlirtrain.lee` 每步損失與最終參數與 Lee 迴圈相同）；`examples/mnist_mlir.lee`：與 `mnist_mlp.lee` 相同的每個 epoch 損失（1.393、0.519、0.363、0.288）與測試準確率 0.853，總時間 7 秒（直譯器原生 384 秒，約 55 倍；其中 mlir-runner `-O3` 約 1.2 秒） | ✅ |
 | v0.11 | CNN：`Conv2d` 層（stride、padding、每通道偏差 `V.addChannel`）、MaxPool／AvgPool、`V.flattenBatch`；`LeNet`（ReLU、max pooling）；`tests/mlirtrain.lee` 的小 CNN 經 MLIR 訓練與 Lee 迴圈逐步相同；`examples/lenet.lee`：2000 張 MNIST、4 個 epoch，損失 1.861→0.249，測試準確率 0.906，總時間 18 秒（MLIR 訓練約 10 秒） | ✅ |
 | v0.12 | 套件分層：核心與 `Nn/` 分開（`Nn.lee`→`Nn/Layers.lee`、`Optim`、`MlirTrain`→`Nn/Train`、`Safetensors`、`Pt` 移入 `Nn/`），建立 `RStat`、`Plot`、`Ml`、`World` 的骨架與總匯入模組；`test.sh` 依子套件分組；AGENTS.md 的模組圖 | ⬜ |
-| v0.13 | 張量補齊（NumPy 對照，`sci/tensor` 的 Shape／UFunc）：`linspace`、`eye`、`diag`、`concatenate`、`slice`、`tile`、`flip`、`roll`、`triu`／`tril`、`pad`；比較與布林遮罩（`where`、`any`／`all`、`nonzero`）；`var`／`std`／`cov`；以 numpy 產生的參考值測試 | ⬜ |
-| v0.14 | 線性代數 `Leeai.Linalg`（`sci/tensor` 的 Matrix／Decomp）：`det`、`inv`、`solve`（部分主元）、Cholesky、LU、QR、對稱矩陣特徵值（Jacobi）、SVD、一般特徵值；與 numpy.linalg 比對 | ⬜ |
-| v0.15 | rstat（`sci/rstat`，API 照 R）：敘述統計（`mean`、`var`、`sd`、`median`、`quantile`（R 的 type 7）、`cov`、`cor`、`summary`）、特殊函數（`lgamma`、不完全 beta／gamma）、分布的 d／p／q／r（`dnorm`／`pnorm`／`qnorm`／`rnorm`，以及 t、chisq、f、exp、unif、gamma、beta、weibull、logis、cauchy、binom、pois、geom、nbinom，參數名與預設值同 R，例如 `lower.tail`、`log.p`）、`t.test`（單樣本、雙樣本、Welch、等變異、成對，三種對立假設）與 R 的 htest 輸出格式、`format`／`format.pval`；以 R 的公式與 scipy.stats 的數值比對 | ⬜ |
-| v0.16 | plot（`sci/rplot`）：SVG 的 `plot`／`lines`／`points`／`abline`／`hist`／`barplot`／`boxplot`（用 rstat 的分位數），座標軸與刻度、圖例、多圖；`saveSvg`、互動 HTML（hover、縮放）、`showPlots`（`Std.Http`）；nn 的訓練曲線改用它畫 | ⬜ |
-| v0.17 | ml I（`ai/ml`）：指標（accuracy、MSE、MAE、R²、混淆矩陣、precision／recall／F1、classification report）、前處理（StandardScaler、MinMaxScaler、多項式特徵、`trainTestSplit`）、資料集（iris、`makeBlobs`／`makeMoons`／`makeRegression`）、LinearRegression、Ridge、Lasso、LogisticRegression（用 nn 的自動微分與最佳化器）、kNN、GaussianNB；模型的特徵數在型別裡；與 scikit-learn 比對 | ⬜ |
-| v0.18 | ml II：決策樹（CART、Gini）、隨機森林、LinearSVC、k-means（k-means++）、PCA（用 Linalg 的對稱特徵值）、k-fold／分層 k-fold、`crossValScore`、`gridSearch`；ml 的圖（散佈、迴歸線、群集、決策邊界）用 plot 畫 | ⬜ |
-| v0.19 | world I（`ai/world`）：`Space`（離散、box）、純函數環境 CartPole-v1、FrozenLake-v1（打滑）、像 `gym.make` 的有狀態介面（`IO.Ref`）、文字渲染與瀏覽器動畫（HTML）；同樣的動作序列下 CartPole 軌跡與 gymnasium 相同；FrozenLake 的表格 Q-learning | ⬜ |
-| v0.20 | world II：策略梯度（REINFORCE 加基準線）與 PPO（GAE、clip、觀測正規化），網路用 nn（批次損失可走 MLIR）；CartPole 達到 500 步上限；學習曲線用 plot 畫；gymnasium 橋接（需要互動式子行程，若 Lee 沒有就寫進 lee-requests） | ⬜ |
-| v0.21 | 數值工具（`sci/tensor` 的 Numerics 等）：1D 卷積、FFT、數值積分（梯形、Simpson）、距離、`polyfit`／`polyval`、`interp`；複數矩陣與複數特徵值；CSR 稀疏矩陣 | ⬜ |
-| v0.22 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout 層、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |
-| v0.23 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
-| v0.24 | 字元級 GPT：多頭、多層、temperature、top-k 取樣（單頭版本已在 `examples/gpt.lee`） | 🔶 |
-| v0.25 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |
-| v0.26 | GPT-2 small 推論：載入 safetensors 權重，輸出與參考實作相同的 token | ⬜ |
-| v0.27 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上）；ml／rstat 的小性質（例如標準化後平均為 0） | ⬜ |
-| v0.28 | GPU：MLIR `gpu` dialect（這台 iMac 上是 Metal 或 Vulkan，安裝工具鏈前先問）；裝置記憶體與傳輸 | ⬜ |
-| v0.29+ | `sci` 的其他套件，每個一版：opt、graph、sym、anim（見「套件」） | ⬜ |
+| v0.13 | nn 走 MPS（使用者要求，Apple M3、Metal 4）：MLIR 輸出加上 f32 模式（Apple GPU 沒有 f64）；`linalg.matmul`、卷積等重的運算改成呼叫執行期函式庫 `runtime/mps/leeai_mps.m`（Objective-C，系統的 `/usr/bin/clang` 編譯，連 Metal、MetalPerformanceShaders，不必安裝工具鏈），由 mlir-runner 的 `-shared-libs` 載入；共用記憶體下不必複製資料；`Mlir.train`／`Mlir.forward` 可選 CPU f64、CPU f32、MPS；結果與直譯器在 f32 誤差內相同；MNIST MLP、LeNet 經 MPS 訓練並收斂；三種方式的基準測試 | ⬜ |
+| v0.14 | 張量補齊（NumPy 對照，`sci/tensor` 的 Shape／UFunc）：`linspace`、`eye`、`diag`、`concatenate`、`slice`、`tile`、`flip`、`roll`、`triu`／`tril`、`pad`；比較與布林遮罩（`where`、`any`／`all`、`nonzero`）；`var`／`std`／`cov`；以 numpy 產生的參考值測試 | ⬜ |
+| v0.15 | 線性代數 `Leeai.Linalg`（`sci/tensor` 的 Matrix／Decomp）：`det`、`inv`、`solve`（部分主元）、Cholesky、LU、QR、對稱矩陣特徵值（Jacobi）、SVD、一般特徵值；與 numpy.linalg 比對 | ⬜ |
+| v0.16 | rstat（`sci/rstat`，API 照 R）：敘述統計（`mean`、`var`、`sd`、`median`、`quantile`（R 的 type 7）、`cov`、`cor`、`summary`）、特殊函數（`lgamma`、不完全 beta／gamma）、分布的 d／p／q／r（`dnorm`／`pnorm`／`qnorm`／`rnorm`，以及 t、chisq、f、exp、unif、gamma、beta、weibull、logis、cauchy、binom、pois、geom、nbinom，參數名與預設值同 R，例如 `lower.tail`、`log.p`）、`t.test`（單樣本、雙樣本、Welch、等變異、成對，三種對立假設）與 R 的 htest 輸出格式、`format`／`format.pval`；以 R 的公式與 scipy.stats 的數值比對 | ⬜ |
+| v0.17 | plot（`sci/rplot`）：SVG 的 `plot`／`lines`／`points`／`abline`／`hist`／`barplot`／`boxplot`（用 rstat 的分位數），座標軸與刻度、圖例、多圖；`saveSvg`、互動 HTML（hover、縮放）、`showPlots`（`Std.Http`）；nn 的訓練曲線改用它畫 | ⬜ |
+| v0.18 | ml I（`ai/ml`）：指標（accuracy、MSE、MAE、R²、混淆矩陣、precision／recall／F1、classification report）、前處理（StandardScaler、MinMaxScaler、多項式特徵、`trainTestSplit`）、資料集（iris、`makeBlobs`／`makeMoons`／`makeRegression`）、LinearRegression、Ridge、Lasso、LogisticRegression（用 nn 的自動微分與最佳化器）、kNN、GaussianNB；模型的特徵數在型別裡；與 scikit-learn 比對 | ⬜ |
+| v0.19 | ml II：決策樹（CART、Gini）、隨機森林、LinearSVC、k-means（k-means++）、PCA（用 Linalg 的對稱特徵值）、k-fold／分層 k-fold、`crossValScore`、`gridSearch`；ml 的圖（散佈、迴歸線、群集、決策邊界）用 plot 畫 | ⬜ |
+| v0.20 | world I（`ai/world`）：`Space`（離散、box）、純函數環境 CartPole-v1、FrozenLake-v1（打滑）、像 `gym.make` 的有狀態介面（`IO.Ref`）、文字渲染與瀏覽器動畫（HTML）；同樣的動作序列下 CartPole 軌跡與 gymnasium 相同；FrozenLake 的表格 Q-learning | ⬜ |
+| v0.21 | world II：策略梯度（REINFORCE 加基準線）與 PPO（GAE、clip、觀測正規化），網路用 nn（批次損失可走 MLIR）；CartPole 達到 500 步上限；學習曲線用 plot 畫；gymnasium 橋接（需要互動式子行程，若 Lee 沒有就寫進 lee-requests） | ⬜ |
+| v0.22 | 數值工具（`sci/tensor` 的 Numerics 等）：1D 卷積、FFT、數值積分（梯形、Simpson）、距離、`polyfit`／`polyval`、`interp`；複數矩陣與複數特徵值；CSR 稀疏矩陣 | ⬜ |
+| v0.23 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout 層、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |
+| v0.24 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
+| v0.25 | 字元級 GPT：多頭、多層、temperature、top-k 取樣（單頭版本已在 `examples/gpt.lee`） | 🔶 |
+| v0.26 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |
+| v0.27 | GPT-2 small 推論：載入 safetensors 權重，輸出與參考實作相同的 token | ⬜ |
+| v0.28 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上）；ml／rstat 的小性質（例如標準化後平均為 0） | ⬜ |
+| v0.29 | 整張圖在 GPU 上：IREE 的 Metal 後端（輸入就是現有的 linalg MLIR；需要安裝 IREE，先問使用者）或 MLIR `gpu` dialect → SPIR-V → MSL；與 v0.13 的 MPS 路線比較 | ⬜ |
+| v0.30+ | `sci` 的其他套件，每個一版：opt、graph、sym、anim（見「套件」） | ⬜ |
 
 **驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；GPT-2 small 推論與
 參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；rstat、ml、world 的結果
@@ -100,5 +101,6 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | 2026-12-25 | 模型存檔加上 PyTorch `.pt` 格式（使用者要求）：zip 用 Lee 的 `Std.Zip`（使用者要求 zip 由 Lee 做，不在 leeai 實作；對齊需求為 lee-requests #10），pickle 在 `Leeai.Pt` 讀寫；與 torch 2.12.1 互相讀寫驗證；範例 `demo.lee`、`gpt.lee` 參考 irnn 的範例 |
 | 2026-12-25 | 擴大範圍（使用者要求）：除了 nn，加上 ml（像 scikit-learn）、world（像 gym）、rstat（`sci/rstat`，使用者要求名稱用 rstat、API 照 R）、plot（`sci/rplot`），之後再加 `sci` 的其他套件；張量部分由核心擴充（`sci/tensor` 的功能補進 `Leeai.Tensor`／`Linalg`），不另立套件；原 v0.12–v0.18 順延為 v0.22–v0.28。本機的 numpy、scipy、scikit-learn、gymnasium 當參考答案 |
 | 2026-12-25 | 接手 Lee 的 `Std.Tensor`、`Std.TensorAD`、`Std.Nn`（使用者決定；Lee 凍結自己的副本、2.0 移除）：放在 `Leeai.Exact`，與浮點的 `Leeai.Tensor` 分開（用途不同：精確計算與證明），換命名空間避免與 Lee 凍結的頂層 `Vec`／`Matrix`／`Tensor` 衝突；測試 `tests/exact_*.lee`、`tests/reject/exact_shape.lee`（`lee test` 會檢查 `-- error:` 檔案確實編譯失敗）、範例 `examples/exact_xor.lee` |
+| 2026-12-25 | nn 要經 MLIR 支援 iMac 的 MPS（使用者要求）：先走「MLIR 在 CPU 上跑、重的運算呼叫 MPS」的路線（v0.13），因為 MPS 只要系統內建的框架與 clang（已驗證：`MPSMatrixMultiplication` 在 M3 上可用），不必安裝；整張圖在 GPU 上的路線（IREE Metal、SPIR-V→MSL）排在 v0.29 |
 | 2026-12-25 | 改用發佈版 lee 1.3.0（PATH 上）測試；它沒有二進位檔 I/O，以 `xxd` 繞過 |
 | 2026-12-25 | 自動微分先用追蹤式 tape（`G` monad）而不是編譯器轉換：不必改 Lee，tape 本身就是後端要編譯的 IR |
