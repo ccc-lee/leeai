@@ -178,6 +178,59 @@ def idxConst (res : String) (ix : Array Nat) : String :=
 
 def dimsTxt (s : Shape) : String := "[" ++ ", ".intercalate (s.map toString) ++ "]"
 
+/-- The lines computing `g ⊙ u'(x)` (with `y = u x`) into `%{p}_r`. -/
+def unaryBackBody (u : Unary) (p x y g : String) : List String × String :=
+  let r := s!"%{p}_r"
+  let k := fun (name v : String) => s!"%{p}_{name} = arith.constant {v} : f64"
+  match u with
+  | .neg => ([s!"{r} = arith.negf {g} : f64"], r)
+  | .exp => ([s!"{r} = arith.mulf {g}, {y} : f64"], r)
+  | .log => ([s!"{r} = arith.divf {g}, {x} : f64"], r)
+  | .relu => ([k "z" "0.0", s!"%{p}_c = arith.cmpf ogt, {x}, %{p}_z : f64",
+      s!"{r} = arith.select %{p}_c, {g}, %{p}_z : f64"], r)
+  | .sigmoid => ([k "1" "1.0", s!"%{p}_m = arith.subf %{p}_1, {y} : f64", s!"%{p}_d = arith.mulf {y}, %{p}_m : f64",
+      s!"{r} = arith.mulf {g}, %{p}_d : f64"], r)
+  | .tanh => ([k "1" "1.0", s!"%{p}_q = arith.mulf {y}, {y} : f64", s!"%{p}_d = arith.subf %{p}_1, %{p}_q : f64",
+      s!"{r} = arith.mulf {g}, %{p}_d : f64"], r)
+  | .sqrt => ([k "h" "0.5", s!"%{p}_d = arith.divf %{p}_h, {y} : f64", s!"{r} = arith.mulf {g}, %{p}_d : f64"], r)
+  | .square => ([k "2" "2.0", s!"%{p}_d = arith.mulf %{p}_2, {x} : f64", s!"{r} = arith.mulf {g}, %{p}_d : f64"], r)
+  | .abs => ([k "z" "0.0", k "1" "1.0", k "m" "-1.0", s!"%{p}_lt = arith.cmpf olt, {x}, %{p}_z : f64",
+      s!"%{p}_gt = arith.cmpf ogt, {x}, %{p}_z : f64", s!"%{p}_s1 = arith.select %{p}_gt, %{p}_1, %{p}_z : f64",
+      s!"%{p}_s = arith.select %{p}_lt, %{p}_m, %{p}_s1 : f64", s!"{r} = arith.mulf {g}, %{p}_s : f64"], r)
+  | .silu => ([k "1" "1.0", s!"%{p}_n = arith.negf {x} : f64", s!"%{p}_e = math.exp %{p}_n : f64",
+      s!"%{p}_den = arith.addf %{p}_1, %{p}_e : f64", s!"%{p}_s = arith.divf %{p}_1, %{p}_den : f64",
+      s!"%{p}_om = arith.subf %{p}_1, %{p}_s : f64", s!"%{p}_xs = arith.mulf {x}, %{p}_s : f64",
+      s!"%{p}_t = arith.mulf %{p}_xs, %{p}_om : f64", s!"%{p}_d = arith.addf %{p}_s, %{p}_t : f64",
+      s!"{r} = arith.mulf {g}, %{p}_d : f64"], r)
+  | .gelu =>
+    -- 0.5 (1 + t) + 0.5 x (1 - t²) k (1 + 3c x²), t = tanh(k (x + c x³))
+    ([k "k" "0.7978845608028654", k "c" "0.044715", k "c3" "0.134145", k "h" "0.5", k "1" "1.0",
+      s!"%{p}_x2 = arith.mulf {x}, {x} : f64", s!"%{p}_x3 = arith.mulf %{p}_x2, {x} : f64",
+      s!"%{p}_cx3 = arith.mulf %{p}_c, %{p}_x3 : f64", s!"%{p}_in = arith.addf {x}, %{p}_cx3 : f64",
+      s!"%{p}_u = arith.mulf %{p}_k, %{p}_in : f64", s!"%{p}_t = math.tanh %{p}_u : f64",
+      s!"%{p}_1t = arith.addf %{p}_1, %{p}_t : f64", s!"%{p}_a = arith.mulf %{p}_h, %{p}_1t : f64",
+      s!"%{p}_tt = arith.mulf %{p}_t, %{p}_t : f64", s!"%{p}_1m = arith.subf %{p}_1, %{p}_tt : f64",
+      s!"%{p}_hx = arith.mulf %{p}_h, {x} : f64", s!"%{p}_b1 = arith.mulf %{p}_hx, %{p}_1m : f64",
+      s!"%{p}_b2 = arith.mulf %{p}_b1, %{p}_k : f64", s!"%{p}_c3x2 = arith.mulf %{p}_c3, %{p}_x2 : f64",
+      s!"%{p}_1c = arith.addf %{p}_1, %{p}_c3x2 : f64", s!"%{p}_b = arith.mulf %{p}_b2, %{p}_1c : f64",
+      s!"%{p}_d = arith.addf %{p}_a, %{p}_b : f64", s!"{r} = arith.mulf {g}, %{p}_d : f64"], r)
+
+/-- A large number standing for "no index" in index reductions. -/
+def big : String := "1.0e300"
+
+/-- `index` as `f64`. -/
+def idxF (p v : String) : List String :=
+  [s!"%{p}_i64 = arith.index_cast {v} : index to i64", s!"%{p} = arith.sitofp %{p}_i64 : i64 to f64"]
+
+/-- Pad `x : sx` (NCHW) by `pd` on both sides of the last two axes into `%{res}`. -/
+def padLines (res x : String) (sx : Shape) (lo hi lo2 hi2 : Nat) : List String :=
+  let sp := [sx.getD 0 0, sx.getD 1 0, sx.getD 2 0 + lo + hi, sx.getD 3 0 + lo2 + hi2]
+  [s!"  %{res}_z = arith.constant 0.0 : f64",
+   s!"  %{res} = tensor.pad {x} low[0, 0, {lo}, {lo2}] high[0, 0, {hi}, {hi2}] {lb}",
+   s!"  ^bb0(%{res}_i0: index, %{res}_i1: index, %{res}_i2: index, %{res}_i3: index):",
+   s!"    tensor.yield %{res}_z : f64",
+   s!"  } : {ty sx} to {ty sp}"]
+
 /-- The lines computing node `i` (`%n{i}`). -/
 def nodeLines (tp : Tape) (i : Nat) : List String :=
   let nd := tp.nodes.getD i default
@@ -278,6 +331,121 @@ def nodeLines (tp : Tape) (i : Nat) : List String :=
      s!"  %{res}Pf = linalg.fill ins(%{res}Pc : f64) outs(%{res}Pe : {ty s}) -> {ty s}",
      s!"  %{res}_s = linalg.pooling_nchw_sum {lb}dilations = dense<1> : tensor<2xi64>, strides = dense<{k}> : tensor<2xi64>} ins({x}, %{res}Pw : {ty sx}, tensor<{k}x{k}xf64>) outs(%{res}Pf : {ty s}) -> {ty s}"] ++
     map1 res s s!"%{res}_s" (fun p a => ([s!"%{p}_k = arith.constant {lit (1.0 / (k * k).toFloat)} : f64", s!"%{p}_y = arith.mulf %{p}_k, {a} : f64"], s!"%{p}_y"))
+  | .unaryBack u =>
+    generic res s (idMap r) (List.replicate r "parallel")
+      [(x, ty s, idMap r), (arg 1, ty s, idMap r), (arg 2, ty s, idMap r)] none
+      (fun a => unaryBackBody u (res ++ "b") (ai a 0) (ai a 1) (ai a 2))
+  | .maxAxisBack k =>
+    let dm := amap r (dropAt (dvars r) k)
+    let its := (List.range r).map (fun j => if j == k then "reduction" else "parallel")
+    generic s!"{res}I" (s.erase k) dm its [(x, ty s, idMap r), (arg 1, ty (s.erase k), dm)] (some big)
+      (fun a => (idxF s!"{res}Ij" s!"%{res}Ix" |> fun l =>
+        ([s!"%{res}Ix = linalg.index {k} : index"] ++ l ++
+         [s!"%{res}Ib = arith.constant {big} : f64", s!"%{res}Ie = arith.cmpf oeq, {ai a 0}, {ai a 1} : f64",
+          s!"%{res}Is = arith.select %{res}Ie, %{res}Ij, %{res}Ib : f64",
+          s!"%{res}Im = arith.minimumf %{res}Is, {ai a 2} : f64"], s!"%{res}Im"))) ++
+    generic res s (idMap r) (List.replicate r "parallel") [(arg 2, ty (s.erase k), dm), (s!"%{res}I", ty (s.erase k), dm)] none
+      (fun a => (idxF s!"{res}j" s!"%{res}x" |> fun l =>
+        ([s!"%{res}x = linalg.index {k} : index"] ++ l ++
+         [s!"%{res}z = arith.constant 0.0 : f64", s!"%{res}q = arith.cmpf oeq, %{res}j, {ai a 1} : f64",
+          s!"%{res}v = arith.select %{res}q, {ai a 0}, %{res}z : f64"], s!"%{res}v")))
+  | .scatterRows ix =>
+    let k := ix.size
+    let m0 := amap 3 ["d2"]
+    let m1 := amap 3 ["d2", "d1"]
+    let m2 := amap 3 ["d0", "d1"]
+    let its := iters ["parallel", "parallel", "reduction"]
+    [idxConst s!"{res}_ix" ix,
+     s!"  %{res}_e = tensor.empty() : {ty s}", s!"  %{res}_c = arith.constant 0.0 : f64",
+     s!"  %{res}_f = linalg.fill ins(%{res}_c : f64) outs(%{res}_e : {ty s}) -> {ty s}",
+     s!"  %{res} = linalg.generic {lb}indexing_maps = [{m0}, {m1}, {m2}], iterator_types = {its}} ins(%{res}_ix, {x} : {ity k}, {ty sx}) outs(%{res}_f : {ty s}) {lb}",
+     s!"  ^bb0(%{res}_r: index, %{res}_g: f64, %{res}_o: f64):",
+     s!"    %{res}_i = linalg.index 0 : index",
+     s!"    %{res}_q = arith.cmpi eq, %{res}_r, %{res}_i : index",
+     s!"    %{res}_z = arith.constant 0.0 : f64",
+     s!"    %{res}_v = arith.select %{res}_q, %{res}_g, %{res}_z : f64",
+     s!"    %{res}_a = arith.addf %{res}_o, %{res}_v : f64",
+     s!"    linalg.yield %{res}_a : f64",
+     s!"  } -> {ty s}"]
+  | .unpick ix =>
+    [idxConst s!"{res}_ix" ix,
+     s!"  %{res}_e = tensor.empty() : {ty s}",
+     s!"  %{res} = linalg.generic {lb}indexing_maps = [{rowMap}, {rowMap}, {idMap 2}], iterator_types = {par2}} ins(%{res}_ix, {x} : {ity ix.size}, {ty sx}) outs(%{res}_e : {ty s}) {lb}",
+     s!"  ^bb0(%{res}_j: index, %{res}_g: f64, %{res}_o: f64):",
+     s!"    %{res}_c = linalg.index 1 : index",
+     s!"    %{res}_q = arith.cmpi eq, %{res}_j, %{res}_c : index",
+     s!"    %{res}_z = arith.constant 0.0 : f64",
+     s!"    %{res}_v = arith.select %{res}_q, %{res}_g, %{res}_z : f64",
+     s!"    linalg.yield %{res}_v : f64",
+     s!"  } -> {ty s}"]
+  | .conv2dBackWeight st pd =>
+    -- dw[f, c, u, v] = Σ_{b, i, j} xpad[b, c, i st + u, j st + v] g[b, f, i, j]
+    let sp := [sx.getD 0 0, sx.getD 1 0, sx.getD 2 0 + 2 * pd, sx.getD 3 0 + 2 * pd]
+    let xin := if pd == 0 then x else s!"%{res}P"
+    (if pd == 0 then [] else padLines s!"{res}P" x sx pd pd pd pd) ++
+    generic res s (amap 7 ["d0", "d1", "d2", "d3"]) ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]
+      [(xin, ty sp, amap 7 ["d4", "d1", s!"d5 * {st} + d2", s!"d6 * {st} + d3"]), (arg 1, ty sy, amap 7 ["d4", "d0", "d5", "d6"])]
+      (some "0.0")
+      (fun a => ([s!"%{res}m = arith.mulf {ai a 0}, {ai a 1} : f64", s!"%{res}a = arith.addf {ai a 2}, %{res}m : f64"], s!"%{res}a"))
+  | .conv2dBackInput st pd =>
+    -- full correlation of the dilated, padded output gradient with the flipped, transposed weight
+    let n := s.getD 0 0
+    let c := s.getD 1 0
+    let h := s.getD 2 0
+    let w := s.getD 3 0
+    let o := sy.getD 0 0
+    let kh := sy.getD 2 0
+    let kw := sy.getD 3 0
+    let oh := sx.getD 2 0
+    let ow := sx.getD 3 0
+    let dh := (oh - 1) * st + 1
+    let dw := (ow - 1) * st + 1
+    let sd := [n, o, dh, dw]
+    let dil := if st == 1 then [] else
+      [s!"  %{res}D0 = tensor.empty() : {ty sd}", s!"  %{res}Dz = arith.constant 0.0 : f64",
+       s!"  %{res}D1 = linalg.fill ins(%{res}Dz : f64) outs(%{res}D0 : {ty sd}) -> {ty sd}",
+       s!"  %{res}D = tensor.insert_slice {x} into %{res}D1[0, 0, 0, 0] [{n}, {o}, {oh}, {ow}] [1, 1, {st}, {st}] : {ty sx} into {ty sd}"]
+    let gd := if st == 1 then x else s!"%{res}D"
+    let pl := kh - 1 - pd
+    let plw := kw - 1 - pd
+    let ph := pl + (h + 2 * pd - kh) % st
+    let phw := plw + (w + 2 * pd - kw) % st
+    let sp := [n, o, dh + pl + ph, dw + plw + phw]
+    let sw2 := [c, o, kh, kw]
+    dil ++ padLines s!"{res}P" gd sd pl ph plw phw ++
+    generic s!"{res}W" sw2 (idMap 4) (List.replicate 4 "parallel")
+      [(arg 1, ty sy, amap 4 ["d1", "d0", s!"{kh - 1} - d2", s!"{kw - 1} - d3"])] none (fun a => ([], ai a 0)) ++
+    [s!"  %{res}_e = tensor.empty() : {ty s}", s!"  %{res}_c = arith.constant 0.0 : f64",
+     s!"  %{res}_f = linalg.fill ins(%{res}_c : f64) outs(%{res}_e : {ty s}) -> {ty s}",
+     s!"  %{res} = linalg.conv_2d_nchw_fchw {lb}dilations = dense<1> : tensor<2xi64>, strides = dense<1> : tensor<2xi64>} ins(%{res}P, %{res}W : {ty sp}, {ty sw2}) outs(%{res}_f : {ty s}) -> {ty s}"]
+  | .maxPoolBack k =>
+    -- the first maximum of each window (as an offset u k + v), then g at that offset
+    let sy4 := [sx.getD 0 0, sx.getD 1 0, sx.getD 2 0 / k, sx.getD 3 0 / k]
+    [s!"  %{res}Win = tensor.empty() : tensor<{k}x{k}xf64>"] ++
+    generic s!"{res}I" sy4 (amap 6 ["d0", "d1", "d2", "d3"]) ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]
+      [(x, ty sx, amap 6 ["d0", "d1", s!"d2 * {k} + d4", s!"d3 * {k} + d5"]), (arg 1, ty sy4, amap 6 ["d0", "d1", "d2", "d3"]),
+       (s!"%{res}Win", s!"tensor<{k}x{k}xf64>", amap 6 ["d4", "d5"])]
+      (some big)
+      (fun a => ([s!"%{res}Iu = linalg.index 4 : index", s!"%{res}Iv = linalg.index 5 : index",
+          s!"%{res}Ik = arith.constant {k} : index", s!"%{res}Iuk = arith.muli %{res}Iu, %{res}Ik : index",
+          s!"%{res}It = arith.addi %{res}Iuk, %{res}Iv : index"] ++ idxF s!"{res}If" s!"%{res}It" ++
+         [s!"%{res}Ib = arith.constant {big} : f64", s!"%{res}Ie = arith.cmpf oeq, {ai a 0}, {ai a 1} : f64",
+          s!"%{res}Is = arith.select %{res}Ie, %{res}If, %{res}Ib : f64",
+          s!"%{res}Im = arith.minimumf %{res}Is, {ai a 3} : f64"], s!"%{res}Im")) ++
+    generic res s (idMap 4) (List.replicate 4 "parallel")
+      [(arg 2, ty sy4, amap 4 ["d0", "d1", s!"d2 floordiv {k}", s!"d3 floordiv {k}"]),
+       (s!"%{res}I", ty sy4, amap 4 ["d0", "d1", s!"d2 floordiv {k}", s!"d3 floordiv {k}"])] none
+      (fun a => ([s!"%{res}h = linalg.index 2 : index", s!"%{res}w = linalg.index 3 : index",
+          s!"%{res}k = arith.constant {k} : index", s!"%{res}hm = arith.remui %{res}h, %{res}k : index",
+          s!"%{res}wm = arith.remui %{res}w, %{res}k : index", s!"%{res}hk = arith.muli %{res}hm, %{res}k : index",
+          s!"%{res}t = arith.addi %{res}hk, %{res}wm : index"] ++ idxF s!"{res}tf" s!"%{res}t" ++
+         [s!"%{res}z = arith.constant 0.0 : f64", s!"%{res}q = arith.cmpf oeq, %{res}tf, {ai a 1} : f64",
+          s!"%{res}v = arith.select %{res}q, {ai a 0}, %{res}z : f64"], s!"%{res}v"))
+  | .avgPoolBack k =>
+    generic res s (idMap 4) (List.replicate 4 "parallel")
+      [(x, ty sx, amap 4 ["d0", "d1", s!"d2 floordiv {k}", s!"d3 floordiv {k}"])] none
+      (fun a => ([s!"%{res}k = arith.constant {lit (1.0 / (k * k).toFloat)} : f64",
+        s!"%{res}v = arith.mulf %{res}k, {ai a 0} : f64"], s!"%{res}v"))
 
 /-- The leaves and constants of a tape: the arguments of `@graph`. -/
 def inputs (tp : Tape) : List Nat :=

@@ -11,6 +11,46 @@ def check (name : String) (g : G (List Nat)) : IO Unit := do
   IO.println (if Float.lt d 1e-12 then s!"{name} ok" else s!"{name} FAIL {d}")
 
 def main : IO Unit := do
+  -- the backward pass as IR, compiled
+  check "backward unary" (do
+    let x ← leaf (rnd [3, 4] 12)
+    let p ← leaf (Tensor.ofList [3] [0.5, 1.0, 4.0])
+    let us ← [Unary.neg, .exp, .relu, .sigmoid, .tanh, .square, .gelu, .silu, .abs].mapM (fun u => unary u x)
+    let tot ← us.foldlM (fun acc u => add acc u) (← scale 0.0 x)
+    let l1 ← sum tot
+    let q ← div (← sqrt p) (← log (← addScalar 1.0 p))
+    let l2 ← sum (← mul q p)
+    let l ← add l1 l2
+    gradNodes l [x.id, p.id])
+  check "backward shapes" (do
+    let a ← leaf (rnd [2, 3] 13)
+    let b ← leaf (rnd [3, 4] 14)
+    let v ← leaf (rnd [4] 15)
+    let e ← leaf (rnd [5, 4] 16)
+    let m ← matmul a b
+    let mb ← addRow m v
+    let t ← transpose mb
+    let c3 ← reshape t [2, 2, 2] (by decide)
+    let p ← permute [2, 0, 1] c3
+    let s1 ← sumAxis 1 p
+    let mx ← maxAxis 0 mb
+    let sm ← softmax mb
+    let ls ← logSoftmax mb
+    let pk ← pick ls (Ix.ofList 2 [3, 1])
+    let g ← gatherRows e (Ix.ofList 3 [4, 0, 4])
+    let gs ← sumTo g [4]
+    let l ← add (← add (← add (← sum s1) (← sum mx)) (← add (← sum (← mul sm sm)) (← sum pk))) (← sum (← mul gs v))
+    gradNodes l [a.id, b.id, v.id, e.id])
+  check "backward conv" (do
+    let x ← leaf (rnd [2, 2, 6, 6] 17)
+    let w ← leaf (rnd [3, 2, 3, 3] 18)
+    let y1 ← conv2d 1 1 x w
+    let y2 ← conv2d 2 1 x w
+    let y0 ← conv2d 1 0 x w
+    let mp ← maxPool2d 2 (← relu y1)
+    let ap ← avgPool2d 3 y1
+    let l ← add (← add (← sum (← square mp)) (← sum (← square ap))) (← add (← sum (← square y2)) (← sum y0))
+    gradNodes l [x.id, w.id])
   check "elementwise" (do
     let x ← leaf (rnd [2, 3] 1)
     let y ← const (Tensor.ofList [2, 3] [0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
@@ -71,6 +111,9 @@ def main : IO Unit := do
     let mp ← maxPool2d 2 y1
     let ap ← avgPool2d 3 y1
     return [y0.id, y1.id, y2.id, mp.id, ap.id])
+-- expect: backward unary ok
+-- expect: backward shapes ok
+-- expect: backward conv ok
 -- expect: elementwise ok
 -- expect: unary ok
 -- expect: broadcast ok

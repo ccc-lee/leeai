@@ -196,3 +196,113 @@ def gradError {s : Shape} (f : V s → G (V [])) (x : Tensor s) : Float :=
   (Tensor.zipWith (fun a b => Float.abs (a - b) / Float.max 1.0 (Float.abs b)) g n).max
 
 end Leeai
+
+/-! ## The backward pass as IR
+
+`gradNodes loss wrt` appends to the tape the nodes computing the gradient
+of `loss` with respect to each node in `wrt`, using the ops of `Leeai.Ir`
+(including the `…Back` ops), so the whole training step is one IR
+program that a backend can compile. Values are still computed as the nodes
+are recorded, so they can be checked against `backward`. -/
+
+namespace Leeai
+
+/-- The shape of node `i`. -/
+def G.shapeOf (i : Nat) : G Shape := fun tp => ((tp.nodes.getD i default).shape, tp)
+
+/-- A node computed by `op` from `args`. -/
+def G.node (op : Op) (args : List Nat) (s : Shape) : G Nat := G.push op args s none
+
+/-- Add `g` to the adjoint of node `a`. -/
+def addAdj (adj : Array (Option Nat)) (a g : Nat) : G (Array (Option Nat)) := do
+  match adj.getD a none with
+  | none => return adj.set! a (some g)
+  | some o =>
+    let s ← G.shapeOf a
+    let t ← G.node .add [o, g] s
+    return adj.set! a (some t)
+
+/-- The adjoints node `i` with adjoint `g` passes to its arguments. -/
+def backRule (nd : Node) (i g : Nat) : G (List (Nat × Nat)) := do
+  let s := nd.shape
+  let a := nd.args.getD 0 0
+  let b := nd.args.getD 1 0
+  let sx ← G.shapeOf a
+  let sy ← G.shapeOf b
+  match nd.op with
+  | .add => return [(a, g), (b, g)]
+  | .sub => return [(a, g), (b, ← G.node (.unary .neg) [g] s)]
+  | .mul => return [(a, ← G.node .mul [g, b] s), (b, ← G.node .mul [g, a] s)]
+  | .div =>
+    let da ← G.node .div [g, b] s
+    let go ← G.node .mul [g, i] s
+    let q ← G.node .div [go, b] s
+    return [(a, da), (b, ← G.node (.unary .neg) [q] s)]
+  | .scale c => return [(a, ← G.node (.scale c) [g] s)]
+  | .addScalar _ => return [(a, g)]
+  | .unary u => return [(a, ← G.node (.unaryBack u) [a, i, g] s)]
+  | .broadcast => return [(a, ← G.node .sumTo [g] sx)]
+  | .sumTo => return [(a, ← G.node .broadcast [g] sx)]
+  | .matmul =>
+    let bt ← G.node .transpose [b] [sy.getD 1 0, sy.getD 0 0]
+    let at ← G.node .transpose [a] [sx.getD 1 0, sx.getD 0 0]
+    return [(a, ← G.node .matmul [g, bt] sx), (b, ← G.node .matmul [at, g] sy)]
+  | .transpose => return [(a, ← G.node .transpose [g] sx)]
+  | .permute p => return [(a, ← G.node (.permute (Ir.invPerm p)) [g] sx)]
+  | .reshape => return [(a, ← G.node .reshape [g] sx)]
+  | .sumAxis k =>
+    let r ← G.node .reshape [g] (sx.setDim k 1)
+    return [(a, ← G.node .broadcast [r] sx)]
+  | .maxAxis k => return [(a, ← G.node (.maxAxisBack k) [a, i, g] sx)]
+  | .softmax =>
+    -- y (g - Σ g y)
+    let r := s.length
+    let gy ← G.node .mul [g, i] s
+    let t ← G.node (.sumAxis (r - 1)) [gy] s.dropLast
+    let tr ← G.node .reshape [t] (s.dropLast ++ [1])
+    let tb ← G.node .broadcast [tr] s
+    let d ← G.node .sub [g, tb] s
+    return [(a, ← G.node .mul [i, d] s)]
+  | .logSoftmax =>
+    -- g - exp(y) Σ g
+    let r := s.length
+    let e ← G.node (.unary .exp) [i] s
+    let t ← G.node (.sumAxis (r - 1)) [g] s.dropLast
+    let tr ← G.node .reshape [t] (s.dropLast ++ [1])
+    let tb ← G.node .broadcast [tr] s
+    let et ← G.node .mul [e, tb] s
+    return [(a, ← G.node .sub [g, et] s)]
+  | .gatherRows ix => return [(a, ← G.node (.scatterRows ix) [g] sx)]
+  | .pick ix => return [(a, ← G.node (.unpick ix) [g] sx)]
+  | .conv2d st pd =>
+    let dx ← G.node (.conv2dBackInput st pd) [g, b] sx
+    let dw ← G.node (.conv2dBackWeight st pd) [a, g] sy
+    return [(a, dx), (b, dw)]
+  | .maxPool2d k => return [(a, ← G.node (.maxPoolBack k) [a, i, g] sx)]
+  | .avgPool2d k => return [(a, ← G.node (.avgPoolBack k) [g] sx)]
+  | _ => return []
+
+/-- One step of the symbolic backward sweep at node `i`. -/
+def backNode (adj : Array (Option Nat)) (i : Nat) : G (Array (Option Nat)) := do
+  match adj.getD i none with
+  | none => return adj
+  | some g =>
+    let nd ← fun tp => (tp.nodes.getD i default, tp)
+    let pairs ← backRule nd i g
+    pairs.foldlM (fun acc (p : Nat × Nat) => addAdj acc p.1 p.2) adj
+
+/-- Nodes computing the gradient of the scalar `loss` with respect to each
+node of `wrt` (a zero constant when the loss does not depend on it). -/
+def gradNodes (loss : V []) (wrt : List Nat) : G (List Nat) := do
+  let n ← fun tp => (tp.nodes.size, tp)
+  let one ← G.push .const [] [] (some #[1.0])
+  let adj0 : Array (Option Nat) := (Array.mkArray n none).set! loss.id (some one)
+  let adj ← (List.range (loss.id + 1)).reverse.foldlM backNode adj0
+  wrt.mapM (fun w => do
+    match adj.getD w none with
+    | some g => return g
+    | none =>
+      let s ← G.shapeOf w
+      G.push .const [] s (some (Array.mkArray s.numel 0.0)))
+
+end Leeai

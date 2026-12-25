@@ -84,6 +84,24 @@ inductive Op where
   | conv2d (stride pad : Nat)
   | maxPool2d (k : Nat)
   | avgPool2d (k : Nat)
+  /-! The reverse rules as ops, so a backward pass can itself be IR (and
+  compiled). They have no derivatives of their own. -/
+  /-- `[x, y, g] ↦ g ⊙ u'(x)` where `y = u x`. -/
+  | unaryBack (u : Unary)
+  /-- `[x, y, g]`: `g` to the first maximum along axis `i`. -/
+  | maxAxisBack (i : Nat)
+  /-- `[g : [k, d]] ↦ [n, d]`: row `j` of `g` added to row `ix[j]`. -/
+  | scatterRows (ix : Array Nat)
+  /-- `[g : [m]] ↦ [m, n]`: `g[i]` at column `ix[i]`. -/
+  | unpick (ix : Array Nat)
+  /-- `[g, w] ↦` the gradient of `conv2d` with respect to its input. -/
+  | conv2dBackInput (stride pad : Nat)
+  /-- `[x, g] ↦` the gradient of `conv2d` with respect to its weight. -/
+  | conv2dBackWeight (stride pad : Nat)
+  /-- `[x, y, g]`: each window's `g` to its first maximum. -/
+  | maxPoolBack (k : Nat)
+  /-- `[g] ↦` `g / k²` spread over each window. -/
+  | avgPoolBack (k : Nat)
 
 def Op.name : Op → String
   | .leaf => "leaf" | .const => "const" | .add => "add" | .sub => "sub" | .mul => "mul"
@@ -94,6 +112,10 @@ def Op.name : Op → String
   | .logSoftmax => "logSoftmax" | .gatherRows _ => "gatherRows" | .pick _ => "pick"
   | .conv2d s p => s!"conv2d {s} {p}" | .maxPool2d k => s!"maxPool2d {k}"
   | .avgPool2d k => s!"avgPool2d {k}"
+  | .unaryBack u => s!"{u.name}Back" | .maxAxisBack i => s!"maxAxisBack {i}"
+  | .scatterRows _ => "scatterRows" | .unpick _ => "unpick"
+  | .conv2dBackInput s p => s!"conv2dBackInput {s} {p}" | .conv2dBackWeight s p => s!"conv2dBackWeight {s} {p}"
+  | .maxPoolBack k => s!"maxPoolBack {k}" | .avgPoolBack k => s!"avgPoolBack {k}"
 
 structure Node where
   op : Op
@@ -186,6 +208,24 @@ def Op.eval (op : Op) (s : Shape) (shs : List Shape) (xs : List (Array Float)) :
       (T [d sy 0, d sx 1, d sy 2, d sy 3] y)).data
   | .maxPool2d k => (Tensor.maxPool2d k (T [d sx 0, d sx 1, d sx 2, d sx 3] x)).data
   | .avgPool2d k => (Tensor.avgPool2d k (T [d sx 0, d sx 1, d sx 2, d sx 3] x)).data
+  | .unaryBack u =>
+    let g := xs.getD 2 Array.empty
+    (Array.range g.size).map (fun k => g.getD k 0.0 * u.d (x.getD k 0.0) (y.getD k 0.0))
+  | .maxAxisBack i => Ir.maxAxisBack sx i x y (xs.getD 2 Array.empty)
+  | .scatterRows ix => ((T [ix.size, d s 1] x).scatterAddRows (n := d s 0) (Ix.mk ix)).data
+  | .unpick ix => ((T [d s 0] x).unpick (n := d s 1) (Ix.mk ix)).data
+  | .conv2dBackInput st pd =>
+    -- x is the output gradient, y the weight; the node has the input's shape
+    let g := T [d s 0, d sy 0, Tensor.convOut (d s 2) (d sy 2) st pd, Tensor.convOut (d s 3) (d sy 3) st pd] x
+    (Tensor.conv2dGradInput st pd g (T [d sy 0, d s 1, d sy 2, d sy 3] y)).data
+  | .conv2dBackWeight st pd =>
+    -- x is the input, y the output gradient; the node has the weight's shape
+    let g := T [d sx 0, d s 0, Tensor.convOut (d sx 2) (d s 2) st pd, Tensor.convOut (d sx 3) (d s 3) st pd] y
+    (Tensor.conv2dGradWeight st pd (T [d sx 0, d s 1, d sx 2, d sx 3] x) g).data
+  | .maxPoolBack k =>
+    (Tensor.maxPool2dGrad k (T [d sx 0, d sx 1, d sx 2, d sx 3] x)
+      (T [d sx 0, d sx 1, d sx 2 / k, d sx 3 / k] (xs.getD 2 Array.empty))).data
+  | .avgPoolBack k => avgPoolGrad (d s 0) (d s 1) (d s 2) (d s 3) k x
 
 open Ir in
 /-- The adjoints of the arguments, given the node's shape `s`, the
@@ -218,7 +258,7 @@ def Op.vjp (op : Op) (s : Shape) (shs : List Shape) (xs : List (Array Float)) (o
   | .permute p => [((T s g).permute (invPerm p)).data]
   | .reshape => [g]
   | .sumAxis i => [((T (sx.erase i) g).expandAxis (s := sx) i).data]
-  | .maxAxis i => [maxAxisBack sx i x out g]
+  | .maxAxis i => [Ir.maxAxisBack sx i x out g]
   | .softmax => [softmaxBack (Tensor.lastDim s) out g]
   | .logSoftmax => [logSoftmaxBack (Tensor.lastDim s) out g]
   | .gatherRows ix => [((T [ix.size, d sx 1] g).scatterAddRows (n := d sx 0) (Ix.mk ix)).data]
@@ -238,6 +278,7 @@ def Op.vjp (op : Op) (s : Shape) (shs : List Shape) (xs : List (Array Float)) (o
     let sx4 := T [d sx 0, d sx 1, d sx 2, d sx 3] x
     [(Tensor.maxPool2dGrad k sx4 (T [d sx 0, d sx 1, d sx 2 / k, d sx 3 / k] g)).data]
   | .avgPool2d k => [avgPoolGrad (d sx 0) (d sx 1) (d sx 2) (d sx 3) k g]
+  | _ => []
 
 end Leeai
 
@@ -276,7 +317,7 @@ def Op.jvp (op : Op) (s : Shape) (shs : List Shape) (xs dxs : List (Array Float)
   | .maxAxis i =>
     -- the tangent at each maximum: the adjoint rule with a one-hot adjoint, read back
     let sx := shs.getD 0 []
-    let mask := maxAxisBack sx i x out (Array.mkArray out.size 1.0)
+    let mask := Ir.maxAxisBack sx i x out (Array.mkArray out.size 1.0)
     (Op.sumAxis i).eval s shs [zipA (· * ·) mask dx]
   | .softmax =>
     let dl := Tensor.lastDim s
@@ -299,5 +340,6 @@ def Op.jvp (op : Op) (s : Shape) (shs : List Shape) (xs dxs : List (Array Float)
     let sx := shs.getD 0 []
     (Array.range out.size).map (fun q => dx.getD (Tensor.poolArgmax x (Ir.d sx 2) (Ir.d sx 3) k q) 0.0)
   | .avgPool2d _ => lin ()
+  | _ => Array.mkArray s.numel 0.0
 
 end Leeai
