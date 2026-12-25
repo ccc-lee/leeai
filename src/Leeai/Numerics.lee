@@ -1,0 +1,201 @@
+/-! Numerical tools (after leanai's `sci/tensor` Numerics and Sparse modules, with NumPy/SciPy names):
+complex numbers `Cx`, the FFT (`fft`, `ifft`, `rfftFreq`), 1-D convolution (`convolve`), integration
+(`trapezoid`, `simpson`), polynomials (`polyfit`, `polyval`), interpolation (`interp`), pairwise distances
+(`cdist`), and CSR sparse matrices (`Csr`). -/
+import Leeai.Linalg
+
+namespace Leeai
+
+/-! ## Complex numbers -/
+
+structure Cx where
+  re : Float
+  im : Float
+  deriving Inhabited
+
+namespace Cx
+
+def ofReal (x : Float) : Cx := ⟨x, 0.0⟩
+def add (a b : Cx) : Cx := ⟨a.re + b.re, a.im + b.im⟩
+def sub (a b : Cx) : Cx := ⟨a.re - b.re, a.im - b.im⟩
+def mul (a b : Cx) : Cx := ⟨a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re⟩
+def conj (a : Cx) : Cx := ⟨a.re, -a.im⟩
+def abs (a : Cx) : Float := Float.sqrt (a.re * a.re + a.im * a.im)
+def scale (c : Float) (a : Cx) : Cx := ⟨c * a.re, c * a.im⟩
+/-- `e^{iθ}`. -/
+def cis (t : Float) : Cx := ⟨Float.cos t, Float.sin t⟩
+
+instance : Add Cx := ⟨add⟩
+instance : Sub Cx := ⟨sub⟩
+instance : Mul Cx := ⟨mul⟩
+
+end Cx
+
+namespace Numerics
+
+def pi : Float := 3.141592653589793
+
+def isPow2 (n : Nat) : Bool := n != 0 && (List.range 64).any (fun k => 2 ^ k == n)
+
+/-- The discrete Fourier transform `X[k] = Σ x[j] e^{∓2πijk/n}` (sign `s = -1` forward): radix-2
+Cooley–Tukey when `n` is a power of two, the direct sum otherwise. -/
+def dft (s : Float) (x : Array Cx) : Array Cx :=
+  let n := x.size
+  (Array.range n).map (fun k => (List.range n).foldl (fun acc j =>
+    acc + x.getD j default * Cx.cis (s * 2.0 * pi * (j * k % n).toFloat / n.toFloat)) (Cx.ofReal 0.0))
+
+def fftRec (s : Float) : Nat → Array Cx → Array Cx
+  | 0, x => x
+  | fuel + 1, x =>
+    let n := x.size
+    if n ≤ 1 then x else
+    let ev := fftRec s fuel ((Array.range (n / 2)).map (fun i => x.getD (2 * i) default))
+    let od := fftRec s fuel ((Array.range (n / 2)).map (fun i => x.getD (2 * i + 1) default))
+    let tw := (Array.range (n / 2)).map (fun k => Cx.cis (s * 2.0 * pi * k.toFloat / n.toFloat) * od.getD k default)
+    (Array.range n).map (fun k => if k < n / 2 then ev.getD k default + tw.getD k default
+      else ev.getD (k - n / 2) default - tw.getD (k - n / 2) default)
+
+def transform (s : Float) (x : Array Cx) : Array Cx :=
+  if isPow2 x.size then fftRec s 64 x else dft s x
+
+/-- `np.fft.fft`. -/
+def fft (x : Array Cx) : Array Cx := transform (-1.0) x
+
+/-- `np.fft.ifft`. -/
+def ifft (x : Array Cx) : Array Cx := (transform 1.0 x).map (Cx.scale (1.0 / x.size.toFloat))
+
+/-- The FFT of a real signal. -/
+def fftReal (x : Array Float) : Array Cx := fft (x.map Cx.ofReal)
+
+/-- The sample frequencies of `np.fft.rfft` for `n` samples spaced `d` apart (`np.fft.rfftfreq`). -/
+def rfftFreq (n : Nat) (d : Float) : Array Float :=
+  (Array.range (n / 2 + 1)).map (fun k => k.toFloat / (n.toFloat * d))
+
+/-- The full discrete convolution of two sequences (`np.convolve(a, v, "full")`). -/
+def convolve (a v : Array Float) : Array Float :=
+  if a.isEmpty || v.isEmpty then Array.empty else
+  (Array.range (a.size + v.size - 1)).map (fun k => (List.range v.size).foldl (fun acc j =>
+    if j ≤ k && k - j < a.size then acc + a.getD (k - j) 0.0 * v.getD j 0.0 else acc) 0.0)
+
+/-- `np.convolve(a, v, "same")`: the middle `max(len a, len v)` values. -/
+def convolveSame (a v : Array Float) : Array Float :=
+  let full := convolve a v
+  let m := Nat.max a.size v.size
+  let st := (Nat.min a.size v.size - 1) / 2
+  full.extract st (st + m)
+
+/-- `np.convolve(a, v, "valid")`. -/
+def convolveValid (a v : Array Float) : Array Float :=
+  let full := convolve a v
+  let lo := Nat.min a.size v.size - 1
+  full.extract lo (full.size - lo)
+
+/-- The trapezoid rule over samples `y` at points `x` (`np.trapezoid(y, x)`). -/
+def trapezoid (y x : Array Float) : Float :=
+  (List.range (y.size - 1)).foldl (fun acc i =>
+    acc + 0.5 * (x.getD (i + 1) 0.0 - x.getD i 0.0) * (y.getD i 0.0 + y.getD (i + 1) 0.0)) 0.0
+
+/-- Simpson's rule for equally spaced samples `y` with spacing `dx` (`scipy.integrate.simpson(y, dx=dx)`);
+an even number of intervals is required for exact agreement, otherwise the last interval uses the
+trapezoid rule's correction as SciPy does (Cartwright's formula). -/
+def simpson (y : Array Float) (dx : Float) : Float :=
+  let n := y.size
+  if n < 3 then trapezoid y ((Array.range n).map (fun i => i.toFloat * dx)) else
+  let m := if (n - 1) % 2 == 0 then n else n - 1
+  let base := (List.range ((m - 1) / 2)).foldl (fun acc i =>
+    acc + dx / 3.0 * (y.getD (2 * i) 0.0 + 4.0 * y.getD (2 * i + 1) 0.0 + y.getD (2 * i + 2) 0.0)) 0.0
+  if m == n then base else
+  -- SciPy ≥ 1.11: the last interval from a quadratic through the last three points
+  let y0 := y.getD (n - 3) 0.0
+  let y1 := y.getD (n - 2) 0.0
+  let y2 := y.getD (n - 1) 0.0
+  base + dx * (5.0 * y2 + 8.0 * y1 - y0) / 12.0
+
+/-- The least-squares polynomial of degree `deg` through `(x, y)`, highest power first (`np.polyfit`). -/
+def polyfit (x y : Array Float) (deg : Nat) : Array Float :=
+  let n := x.size
+  let k := deg + 1
+  let v := Tensor.ofFn [n, k] (fun t => Float.pow (x.getD (t / k) 0.0) (deg - t % k).toFloat)
+  (Linalg.lstsq v (Tensor.ofFn [n, 1] (fun i => y.getD i 0.0))).data
+
+/-- A polynomial (highest power first) at `x` by Horner's rule (`np.polyval`). -/
+def polyval (p : Array Float) (x : Float) : Float := p.foldl (fun acc c => acc * x + c) 0.0
+
+/-- Piecewise-linear interpolation of the points `(xp, fp)` (`xp` increasing) at `x`, clamped at the
+ends (`np.interp`). -/
+def interp (x : Float) (xp fp : Array Float) : Float :=
+  let n := xp.size
+  if n == 0 then 0.0 else
+  if Float.le x (xp.getD 0 0.0) then fp.getD 0 0.0 else
+  if Float.le (xp.getD (n - 1) 0.0) x then fp.getD (n - 1) 0.0 else
+  let i := ((List.range (n - 1)).find? (fun i => Float.le x (xp.getD (i + 1) 0.0))).getD 0
+  let x0 := xp.getD i 0.0
+  let x1 := xp.getD (i + 1) 0.0
+  let t := (x - x0) / (x1 - x0)
+  fp.getD i 0.0 + t * (fp.getD (i + 1) 0.0 - fp.getD i 0.0)
+
+/-- The Euclidean distances between the rows of `a` and of `b` (`scipy.spatial.distance.cdist`). -/
+def cdist {m n d : Nat} (a : Tensor [m, d]) (b : Tensor [n, d]) : Tensor [m, n] :=
+  Tensor.ofFn [m, n] (fun t => Float.sqrt ((List.range d).foldl (fun acc j =>
+    let df := a.flat ((t / n) * d + j) - b.flat ((t % n) * d + j)
+    acc + df * df) 0.0))
+
+end Numerics
+
+/-! ## CSR sparse matrices -/
+
+/-- An `m × n` matrix in compressed sparse row form (`scipy.sparse.csr_matrix`): row `i`'s nonzeros are
+`vals[ptr[i] … ptr[i+1]-1]` in columns `cols[…]`. -/
+structure Csr (m n : Nat) where
+  ptr : Array Nat
+  cols : Array Nat
+  vals : Array Float
+
+namespace Csr
+
+def ofDense {m n : Nat} (a : Tensor [m, n]) : Csr m n := Id.run do
+  let mut ptr : Array Nat := #[0]
+  let mut cols : Array Nat := Array.empty
+  let mut vals : Array Float := Array.empty
+  for i in List.range m do
+    for j in List.range n do
+      let x := a.flat (i * n + j)
+      if x != 0.0 then
+        cols := cols.push j
+        vals := vals.push x
+    ptr := ptr.push cols.size
+  return ⟨ptr, cols, vals⟩
+
+def nnz {m n : Nat} (a : Csr m n) : Nat := a.vals.size
+
+def toDense {m n : Nat} (a : Csr m n) : Tensor [m, n] := Id.run do
+  let mut d := Array.mkArray (m * n) 0.0
+  for i in List.range m do
+    for k in List.range (a.ptr.getD (i + 1) 0 - a.ptr.getD i 0) do
+      let q := a.ptr.getD i 0 + k
+      d := d.set! (i * n + a.cols.getD q 0) (a.vals.getD q 0.0)
+  return Tensor.ofArray [m, n] d
+
+/-- `a x` for a dense vector (`a @ x`). -/
+def mulVec {m n : Nat} (a : Csr m n) (x : Tensor [n]) : Tensor [m] :=
+  Tensor.ofFn [m] (fun i => (List.range (a.ptr.getD (i + 1) 0 - a.ptr.getD i 0)).foldl (fun acc k =>
+    let q := a.ptr.getD i 0 + k
+    acc + a.vals.getD q 0.0 * x.flat (a.cols.getD q 0)) 0.0)
+
+/-- `a b` for a dense matrix. -/
+def mulDense {m n k : Nat} (a : Csr m n) (b : Tensor [n, k]) : Tensor [m, k] := Id.run do
+  let mut c := Array.mkArray (m * k) 0.0
+  for i in List.range m do
+    for t in List.range (a.ptr.getD (i + 1) 0 - a.ptr.getD i 0) do
+      let q := a.ptr.getD i 0 + t
+      let j := a.cols.getD q 0
+      let v := a.vals.getD q 0.0
+      for c' in List.range k do
+        c := c.set! (i * k + c') (c.getD (i * k + c') 0.0 + v * b.flat (j * k + c'))
+  return Tensor.ofArray [m, k] c
+
+def transpose {m n : Nat} (a : Csr m n) : Csr n m := ofDense (Tensor.transpose a.toDense)
+
+end Csr
+
+end Leeai

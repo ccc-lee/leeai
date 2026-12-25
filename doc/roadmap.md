@@ -76,7 +76,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.19 | ml II：決策樹（CART、Gini）、隨機森林、LinearSVC、k-means（k-means++）、PCA（用 Linalg 的對稱特徵值）、k-fold／分層 k-fold、`crossValScore`、`gridSearch`；ml 的圖（散佈、迴歸線、群集、決策邊界）用 plot 畫 | ⬜ |
 | v0.20 | world I（`ai/world`）：`Space`（離散、box）、純函數環境 CartPole-v1、FrozenLake-v1（打滑）、像 `gym.make` 的有狀態介面（`IO.Ref`）、文字渲染與瀏覽器動畫（HTML）；同樣的動作序列下 CartPole 軌跡與 gymnasium 相同；FrozenLake 的表格 Q-learning | ⬜ |
 | v0.21 | world II：策略梯度（REINFORCE 加基準線）與 PPO（GAE、clip、觀測正規化），網路用 nn（批次損失可走 MLIR）；CartPole 達到 500 步上限；學習曲線用 plot 畫；gymnasium 橋接（需要互動式子行程，若 Lee 沒有就寫進 lee-requests） | ⬜ |
-| v0.22 | 數值工具（`sci/tensor` 的 Numerics 等）：1D 卷積、FFT、數值積分（梯形、Simpson）、距離、`polyfit`／`polyval`、`interp`；複數矩陣與複數特徵值；CSR 稀疏矩陣 | ⬜ |
+| v0.22 | 數值工具 `Leeai.Numerics`（`sci/tensor` 的 Numerics／Sparse，NumPy／SciPy 的名稱）：複數 `Cx`；`fft`／`ifft`（2 的冪用 radix-2，否則直接求和）、`rfftFreq`；`convolve`（full／same／valid）；`trapezoid`、`simpson`；`polyfit`（Vandermonde 加 `lstsq`）、`polyval`；`interp`；`cdist`；CSR 稀疏矩陣 `Csr m n`（`ofDense`、`toDense`、`mulVec`、`mulDense`、`transpose`）；`tests/numerics.lee` 與 numpy／scipy 相同。一般複數矩陣沒有做：複數特徵值由 `Linalg.eigvals` 給出 | ✅ |
 | v0.23 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout 層、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |
 | v0.24 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
 | v0.25 | 字元級 GPT：多頭、多層、temperature、top-k 取樣（單頭版本已在 `examples/gpt.lee`） | 🔶 |
