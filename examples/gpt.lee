@@ -51,12 +51,6 @@ def Gpt.init (v d ctx : Nat) : Init (Gpt v d ctx) := do
   let bout ← param (Tensor.zeros [v])
   return ⟨emb, pos, wq, wk, wv, wo, w1, b1, w2, b2, wout, bout⟩
 
-/-- The positions `0 … t-1` as rows of a `[t, ctx]` selection matrix. -/
-def selectRows (t ctx : Nat) : Tensor [t, ctx] := Tensor.ofFn [t, ctx] (fun k => if k / ctx == k % ctx then 1.0 else 0.0)
-
-/-- `-10⁹` above the diagonal: position `i` sees only positions `≤ i`. -/
-def causalMask (t : Nat) : Tensor [t, t] := Tensor.ofFn [t, t] (fun k => if k % t ≤ k / t then 0.0 else -1.0e9)
-
 /-- The logits `[t, v]` for one-hot characters `x : [t, v]`. -/
 def Gpt.logits {v d ctx t : Nat} (m : Gpt v d ctx) (x : V [t, v]) : G (V [t, v]) := do
   let sel ← V.const (selectRows t ctx)
@@ -85,10 +79,6 @@ def Gpt.loss {v d ctx : Nat} (m : Gpt v d ctx) (x : V [1, ctx * v]) (y : V [1, c
   crossEntropyMasked (← m.logits xs) ys
 
 /-! ## Generation -/
-
-/-- `ids` (at most `ctx`) one-hot. -/
-def oneHot (v t : Nat) (ids : Array Nat) : Tensor [t, v] :=
-  Tensor.ofFn [t, v] (fun k => if ids.getD (k / v) v == k % v then 1.0 else 0.0)
 
 /-- The index drawn from `probs` by a uniform `u`. -/
 def sample (probs : Array Float) (u : Float) : Nat :=

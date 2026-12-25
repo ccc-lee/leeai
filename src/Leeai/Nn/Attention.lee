@@ -1,0 +1,170 @@
+/-! Attention and Transformers: `Embedding`, causal `MultiHeadAttention` (`h` heads of width `k`, model
+width `h * k`), pre-norm `TransformerBlock`s, a decoder-only `Transformer` over one-hot tokens, and
+sampling with temperature and top-k. A sequence of `t` tokens is a `[t, v]` one-hot matrix; heads are
+computed one by one, and the output projection is split by head (`Σⱼ headⱼ Woⱼ` equals the usual
+concatenation followed by `Wo`). -/
+import Leeai.Nn.Norm
+import Leeai.Nn.Train
+
+namespace Leeai
+
+/-- `n` copies of an initializer's result, in order. -/
+def initList {α : Type} : Nat → Init α → Init (List α)
+  | 0, _ => pure []
+  | n + 1, f => do
+    let a ← f
+    let rest ← initList n f
+    return a :: rest
+
+/-- Token embeddings (`nn.Embedding(v, d)`), applied to one-hot rows. -/
+structure Embedding (v d : Nat) where
+  w : P [v, d]
+
+def Embedding.init (v d : Nat) : Init (Embedding v d) := do
+  let w ← paramNormal [v, d] 0.1
+  return ⟨w⟩
+
+def Embedding.apply {v d t : Nat} (e : Embedding v d) (x : V [t, v]) : G (V [t, d]) := V.matmul x e.w.v
+
+/-- `-10⁹` above the diagonal: position `i` sees only positions `≤ i`. -/
+def causalMask (t : Nat) : Tensor [t, t] := Tensor.ofFn [t, t] (fun q => if q % t ≤ q / t then 0.0 else -1.0e9)
+
+/-- One attention head's projections. -/
+structure Head (d k : Nat) where
+  wq : P [d, k]
+  wk : P [d, k]
+  wv : P [d, k]
+  wo : P [k, d]
+
+def Head.init (d k : Nat) : Init (Head d k) := do
+  let a := 1.0 / Float.sqrt d.toFloat
+  let wq ← paramUniform [d, k] a
+  let wk ← paramUniform [d, k] a
+  let wv ← paramUniform [d, k] a
+  let wo ← paramUniform [k, d] (1.0 / Float.sqrt k.toFloat)
+  return ⟨wq, wk, wv, wo⟩
+
+/-- `softmax(q kᵀ / √k + mask) v Wo` for one head. -/
+def Head.apply {d k t : Nat} (hd : Head d k) (mask : V [t, t]) (x : V [t, d]) : G (V [t, d]) := do
+  let q ← V.matmul x hd.wq.v
+  let kk ← V.matmul x hd.wk.v
+  let vv ← V.matmul x hd.wv.v
+  let s ← V.scale (1.0 / Float.sqrt k.toFloat) (← V.matmul q (← V.transpose kk))
+  let a ← V.softmax (← V.add s mask)
+  V.matmul (← V.matmul a vv) hd.wo.v
+
+/-- Causal multi-head self-attention with `h` heads of width `k` (`nn.MultiheadAttention(h * k, h)`
+with a causal mask, no biases). -/
+structure MultiHeadAttention (h k : Nat) where
+  heads : List (Head (h * k) k)
+
+def MultiHeadAttention.init (h k : Nat) : Init (MultiHeadAttention h k) := do
+  let hs ← initList h (Head.init (h * k) k)
+  return ⟨hs⟩
+
+def MultiHeadAttention.apply {h k t : Nat} (m : MultiHeadAttention h k) (x : V [t, h * k]) : G (V [t, h * k]) := do
+  let mask ← V.const (causalMask t)
+  let z ← V.scale 0.0 x
+  m.heads.foldlM (fun acc hd => do V.add acc (← hd.apply mask x)) z
+
+/-- A pre-norm Transformer block: `x + attn(ln₁ x)`, then `+ ffn(ln₂ ·)` with a GELU hidden layer of
+width `4 h k`. -/
+structure TransformerBlock (h k : Nat) where
+  ln1 : LayerNorm (h * k)
+  attn : MultiHeadAttention h k
+  ln2 : LayerNorm (h * k)
+  fc1 : Linear (h * k) (4 * (h * k))
+  fc2 : Linear (4 * (h * k)) (h * k)
+
+def TransformerBlock.init (h k : Nat) : Init (TransformerBlock h k) := do
+  let ln1 ← LayerNorm.init (h * k)
+  let attn ← MultiHeadAttention.init h k
+  let ln2 ← LayerNorm.init (h * k)
+  let fc1 ← Linear.init (h * k) (4 * (h * k))
+  let fc2 ← Linear.init (4 * (h * k)) (h * k)
+  return ⟨ln1, attn, ln2, fc1, fc2⟩
+
+def TransformerBlock.apply {h k t : Nat} (b : TransformerBlock h k) (x : V [t, h * k]) : G (V [t, h * k]) := do
+  let a ← b.attn.apply (← b.ln1.apply x)
+  let x1 ← V.add x a
+  let f ← b.fc2.apply (← V.gelu (← b.fc1.apply (← b.ln2.apply x1)))
+  V.add x1 f
+
+/-- A decoder-only Transformer (GPT): token and learned position embeddings, `layers` blocks, a final
+layer norm and a linear head to `v` logits. Context at most `ctx`. -/
+structure Transformer (v ctx h k : Nat) where
+  tok : Embedding v (h * k)
+  pos : P [ctx, h * k]
+  blocks : List (TransformerBlock h k)
+  lnf : LayerNorm (h * k)
+  head : Linear (h * k) v
+
+def Transformer.init (v ctx h k layers : Nat) : Init (Transformer v ctx h k) := do
+  let tok ← Embedding.init v (h * k)
+  let pos ← paramNormal [ctx, h * k] 0.1
+  let blocks ← initList layers (TransformerBlock.init h k)
+  let lnf ← LayerNorm.init (h * k)
+  let head ← Linear.init (h * k) v
+  return ⟨tok, pos, blocks, lnf, head⟩
+
+/-- The positions `0 … t-1` as rows of a `[t, ctx]` selection matrix. -/
+def selectRows (t ctx : Nat) : Tensor [t, ctx] := Tensor.ofFn [t, ctx] (fun q => if q / ctx == q % ctx then 1.0 else 0.0)
+
+/-- The next-token logits `[t, v]` at every position of a one-hot sequence `x : [t, v]`. -/
+def Transformer.logits {v ctx h k t : Nat} (m : Transformer v ctx h k) (x : V [t, v]) : G (V [t, v]) := do
+  let sel ← V.const (selectRows t ctx)
+  let h0 ← V.add (← m.tok.apply x) (← V.matmul sel m.pos.v)
+  let hL ← m.blocks.foldlM (fun acc b => b.apply acc) h0
+  m.head.apply (← m.lnf.apply hL)
+
+/-- The masked cross-entropy of one sequence given as flattened one-hot rows (`x`, `y : [1, ctx * v]`,
+padding rows zero), for `Mlir.train` in token mode. -/
+def Transformer.loss {v ctx h k : Nat} (m : Transformer v ctx h k) (x : V [1, ctx * v]) (y : V [1, ctx * v]) :
+    G (V []) := do
+  let xs : V [ctx, v] ← V.op1 .reshape x [ctx, v]
+  let ys : V [ctx, v] ← V.op1 .reshape y [ctx, v]
+  crossEntropyMasked (← m.logits xs) ys
+
+/-! ## Sampling -/
+
+/-- `ids` one-hot as `[t, v]` (ids beyond `v` give zero rows). -/
+def oneHot (v t : Nat) (ids : Array Nat) : Tensor [t, v] :=
+  Tensor.ofFn [t, v] (fun q => if ids.getD (q / v) v == q % v then 1.0 else 0.0)
+
+/-- A token drawn from `logits` divided by `temperature`, keeping only the `topK` largest (0: all), with
+the uniform number `u`; `temperature = 0` picks the largest. -/
+def sampleLogits (logits : Array Float) (temperature : Float) (topK : Nat) (u : Float) : Nat :=
+  let n := logits.size
+  let order := (Array.range n).qsort (fun i j => Float.lt (logits.getD j 0.0) (logits.getD i 0.0))
+  if temperature == 0.0 then order.getD 0 0 else
+  let keep := if topK == 0 then n else Nat.min topK n
+  let kept := order.extract 0 keep
+  let mx := logits.getD (order.getD 0 0) 0.0
+  let es := kept.map (fun i => Float.exp ((logits.getD i 0.0 - mx) / temperature))
+  let z := es.foldl (· + ·) 0.0
+  let r := (Array.range keep).foldl (fun (acc : Float × Option Nat) j =>
+    match acc.2 with
+    | some _ => acc
+    | none =>
+      let c := acc.1 + es.getD j 0.0 / z
+      if Float.lt u c then (c, some (kept.getD j 0)) else (c, none)) (0.0, none)
+  r.2.getD (kept.getD (keep - 1) 0)
+
+/-- Up to `n` tokens after `prompt`, stopping at `eos`, sampled with `temperature` and `topK`. -/
+def Transformer.generate {v ctx h k : Nat} (m : Transformer v ctx h k) (st : Store) (prompt : Array Nat)
+    (n eos : Nat) (temperature : Float) (topK : Nat) (g : Rng) : Array Nat := Id.run do
+  let mut ids := prompt
+  let mut g := g
+  for _ in List.range n do
+    let c := ids.extract (ids.size - Nat.min ctx ids.size) ids.size
+    let t := c.size
+    let lg := forwardWith st (do m.logits (← V.const (oneHot v t c)))
+    let row := (Array.range v).map (fun j => lg.data.getD ((t - 1) * v + j) 0.0)
+    let (u, g') := g.uniform
+    g := g'
+    let tok := sampleLogits row temperature topK u
+    if tok == eos then break
+    ids := ids.push tok
+  return ids
+
+end Leeai

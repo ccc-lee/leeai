@@ -1,0 +1,36 @@
+-- Attention: multi-head attention gradients match central differences, causality (a later token does
+-- not change earlier outputs), a Transformer compiles through MLIR, and sampling.
+-- expect: grad mha ok
+-- expect: causal true
+-- expect: mlir transformer ok
+-- expect: sample 2 2 true
+import Leeai
+open Leeai
+
+def rnd (s : Shape) (seed : Nat) : Tensor s := (Tensor.randn s 1.0 (Rng.seed seed)).1
+
+def main : IO Unit := do
+  let (mha, st) := (MultiHeadAttention.init 2 2).run 1
+  let ws := rnd [3, 4] 2
+  -- the parameters as constants, the input as the variable
+  let e := gradError (fun x => do
+    let mask ← V.const (causalMask 3)
+    let z ← V.scale 0.0 x
+    let y ← mha.heads.foldlM (fun acc hd => do
+      let q ← V.matmul x (← V.const (hd.wq.get st))
+      let kk ← V.matmul x (← V.const (hd.wk.get st))
+      let vv ← V.matmul x (← V.const (hd.wv.get st))
+      let s ← V.scale (1.0 / Float.sqrt 2.0) (← V.matmul q (← V.transpose kk))
+      let a ← V.softmax (← V.add s mask)
+      V.add acc (← V.matmul (← V.matmul a vv) (← V.const (hd.wo.get st)))) z
+    V.sum (← V.mul y (← V.const ws))) (rnd [3, 4] 3)
+  IO.println (if Float.lt e 1e-5 then "grad mha ok" else s!"grad mha FAIL {e}")
+  let (tf, st2) := (Transformer.init 5 4 2 2 1).run 4
+  let a := forwardWith st2 (do tf.logits (← V.const (oneHot 5 4 #[1, 2, 3, 0])))
+  let b := forwardWith st2 (do tf.logits (← V.const (oneHot 5 4 #[1, 2, 3, 4])))
+  IO.println s!"causal {decide (Tensor.maxAbsDiff (a.slice 0 3) (b.slice 0 3) < 1e-12)}"
+  let (o, tp) := (do tf.logits (← V.const (oneHot 5 4 #[1, 2, 3, 0]))) st2.tape
+  let d ← Mlir.maxDiff tp [o.id] "build/attention_tf"
+  IO.println (if Float.lt d 1e-10 then "mlir transformer ok" else s!"mlir transformer FAIL {d}")
+  let lg : Array Float := #[0.1, 0.5, 3.0, -1.0]
+  IO.println s!"sample {sampleLogits lg 0.0 0 0.7} {sampleLogits lg 1.0 1 0.99} {(List.range 20).all (fun i => sampleLogits lg 1.0 2 (i.toFloat / 20.0) |> fun t => t == 1 || t == 2)}"
