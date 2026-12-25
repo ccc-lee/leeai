@@ -1,0 +1,98 @@
+/-! Sampling a `Leeai.Anim` scene: the state of every object at a time `t`, and arc-length resampling of
+point sets for morphs. -/
+import Leeai.Anim.Core
+
+namespace Leeai.Anim
+
+/-- The rendering state of an object at some time; `points` overrides the shape's points (morphs). -/
+structure MState where
+  offset : Vec2 := ⟨0.0, 0.0⟩
+  scale : Float := 1.0
+  rot : Float := 0.0
+  opacity : Float := 1.0
+  drawFrac : Float := 1.0
+  points : Option (Array Vec2) := none
+deriving Inhabited
+
+/-- The point at arc length `target` along segments with their lengths (`acc` is the length before the
+first, `p` the answer when `target` is past the end). -/
+def walkSegs : List ((Vec2 × Vec2) × Float) → Float → Float → Vec2 → Vec2
+  | [], _, _, p => p
+  | (s, l) :: rest, target, acc, _ =>
+    if Float.le target (acc + l) then s.1.lerp s.2 (if l == 0.0 then 0.0 else (target - acc) / l)
+    else walkSegs rest target (acc + l) s.2
+
+/-- `pts` resampled by arc length to `n` points (`closed`: the last point joins the first). -/
+def resample (pts : Array Vec2) (n : Nat) (closed : Bool) : Array Vec2 :=
+  if pts.size < 2 || n == 0 then pts
+  else
+    let p0 := pts.getD 0 default
+    let open_ := (List.range (pts.size - 1)).map (fun i => (pts.getD i default, pts.getD (i + 1) default))
+    let segs := if closed then open_ ++ [(pts.getD (pts.size - 1) default, p0)] else open_
+    let withLen := segs.map (fun (s : Vec2 × Vec2) => (s, s.1.dist s.2))
+    let total := withLen.foldl (fun (a : Float) (s : (Vec2 × Vec2) × Float) => a + s.2) 0.0
+    if total == 0.0 then (List.replicate n p0).toArray
+    else (Array.range n).map (fun i => walkSegs withLen (total * i.toFloat / n.toFloat) 0.0 p0)
+
+/-- The number of points morphs normalise to. -/
+def morphPoints : Nat := 64
+
+/-- The points of a polygon (closed) or polyline (open). -/
+def shapePoints (m : Mobject) : Option (Array Vec2 × Bool) :=
+  match m.shape with
+  | .polygon pts => some (pts, true)
+  | .polyline pts => some (pts, false)
+  | _ => none
+
+/-- The source and destination point sets of a morph of `m` (from its current points) to `destPts`. -/
+def morphEnds (m : Mobject) (st : MState) (destPts : Array Vec2) : Option (Array Vec2 × Array Vec2) :=
+  match shapePoints m with
+  | some (srcPts, closed) =>
+    let src := match st.points with
+      | some p => p
+      | none => resample srcPts morphPoints closed
+    some (src, resample destPts morphPoints closed)
+  | none => none
+
+/-- `st` with a morph to `destPts` at eased progress `e`. -/
+def morphState (m : Mobject) (st : MState) (destPts : Array Vec2) (e : Float) : MState :=
+  match morphEnds m st destPts with
+  | some (src, dst) =>
+    let pts := (Array.range morphPoints).map (fun i => (src.getD i default).lerp (dst.getD i default) e)
+    { st with points := some pts, opacity := 1.0, drawFrac := 1.0 }
+  | none => st
+
+/-- `st` after clip `c` at time `t` (a clip not started yet changes nothing; a running one is
+interpolated with its easing; a finished one applies its final value). -/
+def applyClip (m : Mobject) (t : Float) (st : MState) (c : Clip) : MState :=
+  if c.target != m.name || Float.lt t c.start then st
+  else
+    let raw := if Float.le c.dur 0.0 then 1.0 else Float.min 1.0 ((t - c.start) / c.dur)
+    let e := c.easing.apply raw
+    match c.kind with
+    | .fadeIn => { st with opacity := e, drawFrac := 1.0 }
+    | .fadeOut => { st with opacity := 1.0 - e }
+    | .create => { st with opacity := 1.0, drawFrac := e }
+    | .write => { st with opacity := 1.0, drawFrac := e }
+    -- relative moves accumulate: e * d while running, d once finished
+    | .shift d => { st with offset := st.offset + Vec2.scale e d }
+    | .moveTo target => { st with offset := st.offset + Vec2.scale e (target - (m.center + st.offset)) }
+    | .scaleTo s => { st with scale := st.scale + (s - st.scale) * e }
+    | .rotateBy a => { st with rot := st.rot + a * e }
+    | .morphTo destPts => morphState m st destPts e
+    | .indicate => { st with scale := st.scale * (1.0 + 0.15 * Easing.thereAndBack.apply raw) }
+
+/-- The initial state of `m`: hidden (opacity 0, nothing drawn) if any clip makes it appear. -/
+def initState (sc : Scene) (m : Mobject) : MState :=
+  if sc.clips.any (fun c => c.target == m.name && c.kind.isIntro) then { opacity := 0.0, drawFrac := 0.0 }
+  else { opacity := m.opacity }
+
+/-- The state of `m` at time `t`: every clip on it applied in order. -/
+def sampleObject (sc : Scene) (m : Mobject) (t : Float) : MState :=
+  sc.clips.foldl (applyClip m t) (initState sc m)
+
+/-- The states of all objects at time `t`. -/
+def sample (sc : Scene) (t : Float) : Array (Mobject × MState) :=
+  sc.objects.map (fun m => (m, sampleObject sc m t))
+
+end Leeai.Anim

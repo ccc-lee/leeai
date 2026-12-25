@@ -87,7 +87,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.30 | opt（`sci/opt`，`Opt/`）：梯度下降（含動量）、Adam、中央差分梯度與 leeai 自動微分的梯度（`gradAD`）、離散與連續爬山法（隨機重啟）、模擬退火、實數編碼基因演算法、LP（兩階段單形法、Bland 規則：最優／不可行／無界）、MILP（LP 鬆弛上的分支定界）；`tests/opt.lee`：LP 與 MILP 的解與 scipy 1.18 的 `linprog`／`milp` 相同，Rosenbrock 用自動微分梯度加 Adam 收斂到 (1, 1)，Rastrigin 上退火與基因演算法接近 0 | ✅ |
 | v0.31 | graph（使用者要求，像 networkx；`Graph/`）：`Graph`（有向／無向、加權、鄰接依插入順序）、產生器（complete、path、cycle、star、grid、G(n, p)）、BFS、DFS 前序、Dijkstra、Bellman-Ford（負環）、Floyd–Warshall、A*、Kruskal 最小生成樹、Kahn 拓撲排序、連通與強連通（Kosaraju）分量、Edmonds–Karp 最大流、PageRank、度數／接近／介數（Brandes）中心性、聚集係數；`tests/graph.lee` 的 18 項結果都與 networkx 3.7 相同；證明（`Graph/Proofs.lee`，沒有公理）：每條邊滿足 `d v ≤ d u + 1` 的距離證書使任何路徑長度不小於 `d`，`checkShortest` 把 BFS 的輸出變成經過檢查的證書，所以傳回的路徑是最短的 | ✅ |
 | v0.32 | sym（使用者要求，像 sympy；`Sym/`）：有理數 `Q`、運算式 `Expr`（和、積、有理次方、sin／cos／tan／exp／log）、自動化簡成標準形（合併同類項與同底數、特殊值、平方根提出平方因數），sympy 的 `str` 與 `latex` 輸出；`expand`、`diff`、`integrate`（多項式、有理次方、一次式的 1/x、exp、sin、cos、log，依線性拆開）、`subs`、`evalf`、`solve`（一次、二次，帶根號）、`linsolve`（有理係數線性方程組）、`series`（泰勒展開）、`limit`（代入與 l'Hôpital）；`tests/sym.lee` 的 27 項結果都經 sympy 1.14 解析並驗證相等 | ✅ |
-| v0.33 | anim（`sci/anim`）：動畫場景，輸出 HTML／SVG | ⬜ |
+| v0.33 | anim（`sci/anim`，像 manim；`Anim/`）：場景由物件（文字、線段、箭頭、圓、矩形、多邊形、折線、點、函數圖形、座標軸）與時間軸組成，動畫有 fadeIn／fadeOut／create／write／shift／moveTo／scaleTo／rotateBy／indicate／transformTo（弧長重取樣的點集變形），可同時播放，有緩動函數；`sample` 取任一時刻的狀態，`renderFrameSvg` 輸出靜態幀，`renderSvg` 輸出單檔 SMIL 動畫 SVG，`writeFrames` 逐幀輸出（可交給 ffmpeg）；`tests/anim.lee` 移植原本的全部檢查，`examples/anim_pythagoras.lee` 是 14 秒的畢氏定理動畫 | ✅ |
 
 **驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；SmolLM2-135M 推論與
 參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；rstat、ml、world 的結果

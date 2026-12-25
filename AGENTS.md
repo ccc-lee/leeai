@@ -48,6 +48,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Sym/` (namespace `Leeai.Sym`, sympy-like): `Q` rationals, `Expr` with `norm` (canonical form; prints like sympy's
   `str`), `Calculus` (`expand`, `diff`, `integrate`, `solve`, `linsolve`, `series`, `limit`, `latex`). `expand` must not
   go through `norm` on products of sums (norm folds `(x+1)*(x+1)` back into a power): use `distribute`.
+- `Anim/` (namespace `Leeai.Anim`, manim-like): `Core` (objects, clips, `Scene` builder), `Sample` (state at time t,
+  morphs), `Svg` (`renderFrameSvg`, SMIL `renderSvg`, `writeFrames`).
 - `Plot/` (namespace `Leeai.Plot`, R base graphics): options structures give R's optional arguments (`{}` = defaults);
   `renderSvg`, `saveSvg`, `saveHtml` (interactive, offline), `showPlots` (`Std.Http`).
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
@@ -93,4 +95,6 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Shape equalities with variables (`numel [1, t * v] = numel [t, v]`): `show 1 * (t * v * 1) = t * (v * 1); ring`.
 - One big `def` with a long chain of `let`s and nested `if`s can make `lee check` use gigabytes: split it into small
   helpers. `Array.replicate`/`Array.filterMap` do not exist (`Array.mkArray`, `filter` + `map`); there is no `HPow`.
+- In a multi-line structure literal or `{ s with … }`, each field line needs a trailing comma. A multi-line `#eval let …`
+  does not parse: use a `def`.
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

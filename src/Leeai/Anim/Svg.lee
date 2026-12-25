@@ -1,0 +1,314 @@
+/-! Rendering `Leeai.Anim` scenes to SVG.
+
+* `renderSvg`: one animated SVG file (SMIL `<animate>` / `<animateTransform>`), played by browsers
+  (Chrome, Firefox, Safari) with no other dependency.
+* `renderFrameSvg sc t`: a still SVG frame sampled at time `t`; `writeFrames` writes them all, which
+  ffmpeg built with librsvg can encode:
+  `ffmpeg -framerate 30 -i frame%04d.svg -c:v libx264 -pix_fmt yuv420p out.mp4`.
+
+SMIL and `sample` agree up to "each clip interpolates its attributes linearly" (SMIL approximates the
+easings by key splines); `indicate`'s pulse is there-and-back in both. -/
+import Leeai.Anim.Sample
+
+namespace Leeai.Anim
+
+/-- A float with at most three decimals, trailing zeros dropped (`3`, `1.5`, `-2.25`, `0.124`). -/
+def fmt (x : Float) : String :=
+  let neg := Float.lt x 0.0
+  let ax := if neg then 0.0 - x else x
+  let scaled := Float.floor (ax * 1000.0 + 0.5)
+  let intPart := Float.floor (scaled / 1000.0)
+  let frac := (scaled - intPart * 1000.0).toNat
+  let fracStr :=
+    if frac == 0 then ""
+    else "." ++ String.mk (((toString (1000 + frac)).toList.drop 1).reverse.dropWhile (fun c => c == '0')).reverse
+  (if neg && scaled != 0.0 then "-" else "") ++ toString intPart.toNat ++ fracStr
+
+/-- XML escaping (`Plot.escapeXml`). -/
+def xmlEscape (s : String) : String := Plot.escapeXml s
+
+/-- Mathematical coordinates → SVG pixels: pixels per unit (`sx`, `sy`) and the origin's pixel (`ox`, `oy`). -/
+structure Viewport where
+  sx : Float
+  sy : Float
+  ox : Float
+  oy : Float
+
+def Scene.viewport (sc : Scene) : Viewport :=
+  let sx := sc.widthPx.toFloat / (sc.xMax - sc.xMin)
+  let sy := sc.heightPx.toFloat / (sc.yMax - sc.yMin)
+  { sx := sx, sy := sy, ox := (0.0 - sc.xMin) * sx, oy := sc.yMax * sy }
+
+def Viewport.px (vp : Viewport) (p : Vec2) : Vec2 := ⟨vp.ox + p.x * vp.sx, vp.oy - p.y * vp.sy⟩
+
+/-- A point as `x,y` in pixels. -/
+def ptStr (vp : Viewport) (p : Vec2) : String :=
+  let q := vp.px p
+  fmt q.x ++ "," ++ fmt q.y
+
+/-- Points as an SVG `points` value. -/
+def ptsStr (vp : Viewport) (pts : Array Vec2) : String := Plot.joinS " " (pts.map (ptStr vp))
+
+/-- An offset in pixels (y flipped). -/
+def offPx (vp : Viewport) (o : Vec2) : Vec2 := ⟨o.x * vp.sx, 0.0 - o.y * vp.sy⟩
+
+/-- The SVG element of a shape, without the transform / opacity wrappers: `extra` holds more attributes,
+`inner` child elements (such as SMIL animations), `ptsOverride` the points of a morph. -/
+def shapeSvg (vp : Viewport) (m : Mobject) (ptsOverride : Option (Array Vec2)) (extra inner : String) : String :=
+  let sw := fmt m.strokeWidth
+  let common := s!" stroke=\"{m.stroke}\" stroke-width=\"{sw}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"" ++ extra
+  let fillAttr :=
+    if m.fill == "none" then " fill=\"none\""
+    else s!" fill=\"{m.fill}\" fill-opacity=\"{fmt m.fillOpacity}\""
+  match m.shape with
+  | .text s pos size =>
+    let p := vp.px pos
+    s!"<text x=\"{fmt p.x}\" y=\"{fmt p.y}\" font-family=\"sans-serif\" font-size=\"{fmt (size * vp.sy)}\" fill=\"{m.fill}\" text-anchor=\"middle\" dominant-baseline=\"central\""
+      ++ extra ++ ">" ++ xmlEscape s ++ inner ++ "</text>"
+  | .line a b =>
+    let pa := vp.px a
+    let pb := vp.px b
+    s!"<line x1=\"{fmt pa.x}\" y1=\"{fmt pa.y}\" x2=\"{fmt pb.x}\" y2=\"{fmt pb.y}\"" ++ common
+      ++ " pathLength=\"100\">" ++ inner ++ "</line>"
+  | .arrow a b =>
+    let pa := vp.px a
+    let pb := vp.px b
+    let ang := Float.atan2 (pb.y - pa.y) (pb.x - pa.x)
+    let hl := 14.0
+    let p1 : Vec2 := ⟨pb.x - hl * Float.cos (ang - 0.42), pb.y - hl * Float.sin (ang - 0.42)⟩
+    let p2 : Vec2 := ⟨pb.x - hl * Float.cos (ang + 0.42), pb.y - hl * Float.sin (ang + 0.42)⟩
+    "<g" ++ extra ++ s!"><line x1=\"{fmt pa.x}\" y1=\"{fmt pa.y}\" x2=\"{fmt pb.x}\" y2=\"{fmt pb.y}\"" ++ common
+      ++ " pathLength=\"100\"/>"
+      ++ s!"<polygon points=\"{fmt pb.x},{fmt pb.y} {fmt p1.x},{fmt p1.y} {fmt p2.x},{fmt p2.y}\" fill=\"{m.fill}\"/>"
+      ++ inner ++ "</g>"
+  | .circle c r =>
+    let p := vp.px c
+    s!"<circle cx=\"{fmt p.x}\" cy=\"{fmt p.y}\" r=\"{fmt (r * vp.sx)}\"" ++ common ++ fillAttr
+      ++ " pathLength=\"100\">" ++ inner ++ "</circle>"
+  | .rect corner w h =>
+    let tl := vp.px ⟨corner.x, corner.y + h⟩
+    s!"<rect x=\"{fmt tl.x}\" y=\"{fmt tl.y}\" width=\"{fmt (w * vp.sx)}\" height=\"{fmt (h * vp.sy)}\"" ++ common
+      ++ fillAttr ++ " pathLength=\"100\">" ++ inner ++ "</rect>"
+  | .polygon pts =>
+    let use := match ptsOverride with
+      | some q => q
+      | none => pts
+    "<polygon points=\"" ++ ptsStr vp use ++ "\"" ++ common ++ fillAttr ++ " pathLength=\"100\">" ++ inner
+      ++ "</polygon>"
+  | .polyline pts =>
+    let use := match ptsOverride with
+      | some q => q
+      | none => pts
+    "<polyline points=\"" ++ ptsStr vp use ++ "\" fill=\"none\"" ++ common ++ " pathLength=\"100\">" ++ inner
+      ++ "</polyline>"
+  | .dot pos r =>
+    let p := vp.px pos
+    s!"<circle cx=\"{fmt p.x}\" cy=\"{fmt p.y}\" r=\"{fmt (r * vp.sx)}\" fill=\"{m.fill}\"" ++ extra ++ ">"
+      ++ inner ++ "</circle>"
+
+/-- The clip-path definition revealing text: a rectangle from the left edge of the text, `width` wide. -/
+def textClipDef (vp : Viewport) (clipId : String) (s : String) (pos : Vec2) (size width : Float)
+    (inner : String) : String :=
+  let w := Mobject.textWidth s size * vp.sx
+  let p := vp.px pos
+  s!"<clipPath id=\"{clipId}\"><rect x=\"{fmt (p.x - w / 2.0)}\" y=\"{fmt (p.y - size * vp.sy)}\" width=\"{fmt width}\" height=\"{fmt (2.0 * size * vp.sy)}\">"
+    ++ inner ++ "</rect></clipPath>"
+
+/-- `clip-path="url(#id)"`, after a space. -/
+def clipRef (clipId : String) : String := " clip-path=\"url(#" ++ clipId ++ ")\""
+
+/-- The extra attributes and the clip definition that show partial drawing in a frame: a dash offset
+for strokes, a clip rectangle for text. -/
+def frameReveal (vp : Viewport) (m : Mobject) (st : MState) (clipId : String) : String × String :=
+  match m.shape with
+  | .text s pos size =>
+    if Float.lt st.drawFrac 1.0 then
+      (clipRef clipId, textClipDef vp clipId s pos size (Mobject.textWidth s size * vp.sx * st.drawFrac) "")
+    else ("", "")
+  | _ =>
+    if Float.lt st.drawFrac 1.0 then
+      (s!" stroke-dasharray=\"100\" stroke-dashoffset=\"{fmt (100.0 * (1.0 - st.drawFrac))}\"", "")
+    else ("", "")
+
+/-- An object in state `st`: translate(offset), then rotate and scale about the centre, the opacity,
+`drawFrac` as a stroke dash offset (or a clip rectangle for text). -/
+def objectSvg (sc : Scene) (m : Mobject) (st : MState) (clipId : String) : String :=
+  let vp := sc.viewport
+  let c := vp.px m.center
+  let off := offPx vp st.offset
+  let deg := st.rot * 180.0 / pi
+  let rv := frameReveal vp m st clipId
+  rv.2
+    ++ s!"<g opacity=\"{fmt st.opacity}\" transform=\"translate({fmt off.x} {fmt off.y})\">"
+    ++ s!"<g transform=\"rotate({fmt deg} {fmt c.x} {fmt c.y})\">"
+    ++ s!"<g transform=\"translate({fmt c.x} {fmt c.y}) scale({fmt st.scale}) translate({fmt (0.0 - c.x)} {fmt (0.0 - c.y)})\">"
+    ++ shapeSvg vp m st.points rv.1 ""
+    ++ "</g></g></g>"
+
+/-- The SVG root element and the background. -/
+def svgHeader (sc : Scene) : String :=
+  s!"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{sc.widthPx}\" height=\"{sc.heightPx}\" viewBox=\"0 0 {sc.widthPx} {sc.heightPx}\">\n"
+    ++ s!"<rect width=\"{sc.widthPx}\" height=\"{sc.heightPx}\" fill=\"{sc.background}\"/>\n"
+
+/-- A still SVG frame at time `t` (objects with opacity ≤ 0.001 are left out). -/
+def renderFrameSvg (sc : Scene) (t : Float) : String :=
+  let states := sample sc t
+  let parts := (Array.range states.size).map (fun i =>
+    let ms := states.getD i default
+    if Float.lt 0.001 ms.2.opacity then objectSvg sc ms.1 ms.2 ("clip" ++ toString i) ++ "\n" else "")
+  svgHeader sc ++ Plot.concatS parts ++ "</svg>\n"
+
+/-! ### Animated SVG (SMIL)
+
+Each object becomes nested `<g>`s, one each for translate, rotate and scale; every clip becomes an
+`<animateTransform>` or `<animate>` on its layer (opacity, stroke-dashoffset, points, the clip
+rectangle's width). The initial attributes are the state at t = 0; each animation has from/to values
+and `fill="freeze"`, so they stack as `sample` does. Easings become `calcMode="spline"` key splines
+(`linear` and `thereAndBack` stay linear). -/
+
+def splineAttrs : Easing → String
+  | .linear => "calcMode=\"linear\""
+  | .smooth => "calcMode=\"spline\" keyTimes=\"0;1\" keySplines=\"0.42 0 0.58 1\""
+  | .rushInto => "calcMode=\"spline\" keyTimes=\"0;1\" keySplines=\"0.42 0 1 1\""
+  | .rushFrom => "calcMode=\"spline\" keyTimes=\"0;1\" keySplines=\"0 0 0.58 1\""
+  | .thereAndBack => "calcMode=\"linear\""
+
+/-- The timing attributes of a clip. -/
+def timing (c : Clip) : String :=
+  s!"begin=\"{fmt c.start}s\" dur=\"{fmt c.dur}s\" fill=\"freeze\" " ++ splineAttrs c.easing
+
+/-- The animations of one object, collected layer by layer while its base state advances clip by clip. -/
+structure AnimAcc where
+  st : MState
+  translate : String := ""
+  rotate : String := ""
+  scale : String := ""
+  opacity : String := ""
+  dash : String := ""
+  points : String := ""
+  clip : String := ""
+
+/-- `<animate attributeName="a" from="x" to="y" …/>`. -/
+def animate (a x y tm : String) : String :=
+  "<animate attributeName=\"" ++ a ++ "\" from=\"" ++ x ++ "\" to=\"" ++ y ++ "\" " ++ tm ++ "/>"
+
+/-- `<animateTransform … type="ty" from="x" to="y" …/>`. -/
+def animateTransform (ty x y tm : String) : String :=
+  "<animateTransform attributeName=\"transform\" type=\"" ++ ty ++ "\" from=\"" ++ x ++ "\" to=\"" ++ y ++ "\" "
+    ++ tm ++ "/>"
+
+/-- A translation between two offsets (mathematical units). -/
+def translateAnim (vp : Viewport) (a b : Vec2) (tm : String) : String :=
+  let fa := offPx vp a
+  let fb := offPx vp b
+  animateTransform "translate" (fmt fa.x ++ " " ++ fmt fa.y) (fmt fb.x ++ " " ++ fmt fb.y) tm
+
+/-- The reveal of an intro clip (`create` / `write`): the clip width for text, the dash offset otherwise. -/
+def revealAnim (vp : Viewport) (m : Mobject) (acc : AnimAcc) (tm : String) : AnimAcc :=
+  match m.shape with
+  | .text s _ size =>
+    let w := Mobject.textWidth s size * vp.sx
+    { acc with clip := acc.clip ++ animate "width" (fmt (w * acc.st.drawFrac)) (fmt w) tm }
+  | _ => { acc with dash := acc.dash ++ animate "stroke-dashoffset" (fmt (100.0 * (1.0 - acc.st.drawFrac))) "0" tm }
+
+/-- The morph animation of a clip. -/
+def morphAnim (vp : Viewport) (m : Mobject) (acc : AnimAcc) (destPts : Array Vec2) (tm : String) : AnimAcc :=
+  match morphEnds m acc.st destPts with
+  | some (src, dst) =>
+    { acc with
+      points := acc.points ++ animate "points" (ptsStr vp src) (ptsStr vp dst) tm,
+      opacity := acc.opacity ++ animate "opacity" (fmt acc.st.opacity) "1" tm,
+      st := { acc.st with points := some dst, opacity := 1.0, drawFrac := 1.0 } }
+  | none => acc
+
+/-- The pulse of `indicate`: scale s0 → 1.15 s0 → s0. -/
+def indicateAnim (s0 : Float) (cl : Clip) : String :=
+  s!"<animateTransform attributeName=\"transform\" type=\"scale\" values=\"{fmt s0};{fmt (s0 * 1.15)};{fmt s0}\" keyTimes=\"0;0.5;1\" begin=\"{fmt cl.start}s\" dur=\"{fmt cl.dur}s\" fill=\"freeze\" calcMode=\"spline\" keySplines=\"0.42 0 0.58 1;0.42 0 0.58 1\"/>"
+
+/-- One clip's animations added to `acc`. -/
+def animStep (vp : Viewport) (c : Vec2) (m : Mobject) (acc : AnimAcc) (cl : Clip) : AnimAcc :=
+  let tm := timing cl
+  let st := acc.st
+  match cl.kind with
+  | .fadeIn =>
+    { acc with opacity := acc.opacity ++ animate "opacity" (fmt st.opacity) "1" tm,
+      st := { st with opacity := 1.0, drawFrac := 1.0 } }
+  | .fadeOut =>
+    { acc with opacity := acc.opacity ++ animate "opacity" (fmt st.opacity) "0" tm,
+      st := { st with opacity := 0.0 } }
+  | .create =>
+    let a := revealAnim vp m { acc with opacity := acc.opacity ++ animate "opacity" (fmt st.opacity) "1" tm } tm
+    { a with st := { st with opacity := 1.0, drawFrac := 1.0 } }
+  | .write =>
+    let a := revealAnim vp m { acc with opacity := acc.opacity ++ animate "opacity" (fmt st.opacity) "1" tm } tm
+    { a with st := { st with opacity := 1.0, drawFrac := 1.0 } }
+  | .shift d =>
+    let newOff := st.offset + d
+    { acc with translate := acc.translate ++ translateAnim vp st.offset newOff tm,
+      st := { st with offset := newOff } }
+  | .moveTo target =>
+    let newOff := st.offset + (target - (m.center + st.offset))
+    { acc with translate := acc.translate ++ translateAnim vp st.offset newOff tm,
+      st := { st with offset := newOff } }
+  | .scaleTo s =>
+    { acc with scale := acc.scale ++ animateTransform "scale" (fmt st.scale) (fmt s) tm,
+      st := { st with scale := s } }
+  | .rotateBy a =>
+    let cs := " " ++ fmt c.x ++ " " ++ fmt c.y
+    { acc with
+      rotate := acc.rotate ++ animateTransform "rotate" (fmt (st.rot * 180.0 / pi) ++ cs)
+        (fmt ((st.rot + a) * 180.0 / pi) ++ cs) tm,
+      st := { st with rot := st.rot + a } }
+  | .morphTo destPts => morphAnim vp m acc destPts tm
+  | .indicate => { acc with scale := acc.scale ++ indicateAnim st.scale cl }
+
+/-- The animated SVG of an object. -/
+def objectAnimSvg (sc : Scene) (m : Mobject) (clipId : String) : String :=
+  let vp := sc.viewport
+  let c := vp.px m.center
+  let myClips := sc.clips.filter (fun cl => cl.target == m.name)
+  let hasIntro := myClips.any (fun cl => cl.kind.isIntro)
+  let initSt : MState := if hasIntro then { opacity := 0.0, drawFrac := 0.0 } else { opacity := m.opacity }
+  let acc := myClips.foldl (animStep vp c m) { st := initSt }
+  -- a morphed object starts as its resampled points, so the points animation has as many points
+  let initPts := match shapePoints m with
+    | some (pts, closed) => if myClips.any (fun cl => cl.kind.isMorph) then some (resample pts morphPoints closed) else none
+    | none => none
+  let ec : String × String := match m.shape with
+    | .text s pos size => if hasIntro then (clipRef clipId, textClipDef vp clipId s pos size 0.0 acc.clip) else ("", "")
+    | _ => (if Float.lt initSt.drawFrac 1.0 then " stroke-dasharray=\"100\" stroke-dashoffset=\"100\"" else "", "")
+  ec.2
+    ++ s!"<g opacity=\"{fmt initSt.opacity}\">" ++ acc.opacity
+    ++ "<g>" ++ acc.translate
+    ++ "<g>" ++ acc.rotate
+    ++ s!"<g transform=\"translate({fmt c.x} {fmt c.y})\">"
+    ++ "<g>" ++ acc.scale
+    ++ s!"<g transform=\"translate({fmt (0.0 - c.x)} {fmt (0.0 - c.y)})\">"
+    ++ shapeSvg vp m initPts ec.1 (acc.dash ++ acc.points)
+    ++ "</g></g></g></g></g></g>"
+
+/-- The animated SVG (one SMIL file). -/
+def renderSvg (sc : Scene) : String :=
+  let parts := (Array.range sc.objects.size).map (fun i =>
+    objectAnimSvg sc (sc.objects.getD i default) ("clip" ++ toString i) ++ "\n")
+  svgHeader sc ++ Plot.concatS parts ++ "</svg>\n"
+
+/-- The number of frames at `fps` frames per second: `⌈duration · fps⌉ + 1`. -/
+def frameCount (sc : Scene) (fps : Nat) : Nat := (Float.ceil (sc.duration * fps.toFloat)).toNat + 1
+
+/-- `i` with leading zeros to four digits. -/
+def pad4 (i : Nat) : String :=
+  let d := toString i
+  String.replicate (4 - d.length) '0' ++ d
+
+/-- Writes the frames as `dir/frame0000.svg`, … at `fps` frames per second (the original's default is
+30) and returns their number. Encode them with ffmpeg (built with librsvg):
+`ffmpeg -framerate 30 -i frame%04d.svg -c:v libx264 -pix_fmt yuv420p out.mp4`. -/
+def writeFrames (sc : Scene) (dir : String) (fps : Nat) : IO Nat := do
+  let _ ← IO.FS.createDirAll dir
+  let n := frameCount sc fps
+  for i in List.range n do
+    IO.writeFile (dir ++ "/frame" ++ pad4 i ++ ".svg") (renderFrameSvg sc (i.toFloat / fps.toFloat))
+  return n
+
+end Leeai.Anim

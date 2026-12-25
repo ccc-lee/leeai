@@ -1,0 +1,6 @@
+/-! leeai.anim: manim-style mathematical animation (after leanai's `sci/anim`). A scene is a set of
+mobjects (text, lines, arrows, circles, rectangles, polygons, function graphs, dots) and a timeline of
+clips; it renders to still SVG frames sampled at any time and to one animated SVG file (SMIL). -/
+import Leeai.Anim.Core
+import Leeai.Anim.Sample
+import Leeai.Anim.Svg

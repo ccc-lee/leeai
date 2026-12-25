@@ -33,6 +33,7 @@ def b : Tensor [3, 2] := a.transpose
 | ml | `Ml/` | scikit-learn 的 API：指標、標準化、資料集、線性／ridge／lasso／邏輯迴歸、kNN、單純貝氏、決策樹、隨機森林、LinearSVC、k-means、PCA、交叉驗證、grid search |
 | opt | `Opt/` | 用自動微分梯度的梯度下降與 Adam、爬山法、模擬退火、遺傳演算法、單形法線性規劃、分支定界整數規劃（對照 scipy） |
 | graph | `Graph/` | 像 networkx 的圖：走訪、Dijkstra、Bellman-Ford、Floyd–Warshall、A*、最小生成樹、連通分量、最大流、PageRank、中心性；並證明帶證書的 BFS 路徑是最短路徑 |
+| anim | `Anim/` | 像 manim 的動畫：物件、時間軸、靜態幀 SVG 與單檔 SMIL 動畫 SVG |
 | sym | `Sym/` | 像 sympy 的符號運算：標準形、`expand`、`diff`、`integrate`、`solve`、`linsolve`、`series`、`limit`、LaTeX |
 | exact | `Exact/` | 原本 Lee 的 `Std.Tensor`／`TensorAD`／`Nn`：任意純量的張量、整數自動微分、定點數網路層 |
 
@@ -55,6 +56,7 @@ def b : Tensor [3, 2] := a.transpose
 | `ddpm.lee` | 14×14 MNIST 上的擴散模型，經 MLIR 訓練，逐步取樣 | 樣本在 `build/ddpm.svg` |
 | `rstat_demo.lee` | R 風格的統計 | 輸出和 R 印的一樣 |
 | `plot_demo.lee` | 一頁六張 R 風格的圖，輸出 SVG 與互動 HTML | `build/plot_demo.svg`、`.html` |
+| `anim_pythagoras.lee` | 14 秒的畢氏定理動畫 | `build/anim_pythagoras.svg` 可在瀏覽器播放 |
 | `ml_demo.lee` | iris：PCA、迴歸線、k-means、kNN 決策區域，用 plot 畫 | 數字與 scikit-learn 相同 |
 | `frozenlake.lee` | 打滑 FrozenLake 上的 Q-learning | 貪婪策略成功率 0.736（最佳約 0.74） |
 | `cartpole.lee` | CartPole-v1 上的 REINFORCE 與 PPO，網路用 nn | PPO 解決（貪婪平均 ≥ 475），70 秒 |

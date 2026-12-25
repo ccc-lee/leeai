@@ -1,0 +1,93 @@
+-- anim: the checks of leanai's sci/anim tests/AnimCheck.lean (easings, fmt, timeline durations, sampling
+-- of every clip kind, morphs, resampling, function graphs, SMIL and frame SVG structure, the viewport,
+-- axes), with the values printed instead of PASS/FAIL.
+import Leeai.Anim
+open Leeai.Anim
+
+def count (s pat : String) : Nat := (s.splitOn pat).length - 1
+
+def tri : Mobject := Mobject.polygon "tri" #[⟨0.0, 0.0⟩, ⟨3.0, 0.0⟩, ⟨0.0, 4.0⟩]
+def lbl : Mobject := Mobject.text "lbl" "hello" ⟨0.0, 3.0⟩ 0.5
+-- play is sequential, playAll parallel (the longest counts), wait adds time
+def sc : Scene :=
+  Scene.empty.add tri |>.add lbl
+    |>.play (create "tri" 2.0)
+    |>.playAll #[fadeIn "lbl" 1.0, indicate "tri" 0.5]
+    |>.wait 1.0
+    |>.play (fadeOut "lbl" 1.0)
+
+def box : Mobject := Mobject.rect "box" ⟨0.0, 0.0⟩ 2.0 2.0
+def sc2 : Scene :=
+  Scene.empty.add box
+    |>.play (shift "box" ⟨2.0, 0.0⟩ 1.0)
+    |>.play (scaleTo "box" 2.0 1.0)
+    |>.play (rotateBy "box" pi 1.0)
+
+def sq1 : Mobject := Mobject.polygon "sq" #[⟨0.0, 0.0⟩, ⟨1.0, 0.0⟩, ⟨1.0, 1.0⟩, ⟨0.0, 1.0⟩]
+def sq2 : Mobject := Mobject.polygon "sq2" #[⟨2.0, 0.0⟩, ⟨3.0, 0.0⟩, ⟨3.0, 1.0⟩, ⟨2.0, 1.0⟩]
+def sc3 : Scene := Scene.empty.add sq1 |>.play (transformTo "sq" sq2 2.0)
+
+/-- The mean x of a morph's points and their number. -/
+def morphInfo (st : MState) : String :=
+  match st.points with
+  | some pts => fmt (Mobject.meanPoint pts).x ++ " " ++ toString pts.size
+  | none => "none"
+
+-- easings: linear ends, smooth 0 / midpoint / 1, rushInto and rushFrom at 0.5, thereAndBack's peak
+#eval [Easing.linear.apply 0.0, Easing.linear.apply 1.0, Easing.smooth.apply 0.0, Easing.smooth.apply 0.5,
+  Easing.smooth.apply 1.0, Easing.rushInto.apply 0.5, Easing.rushFrom.apply 0.5, Easing.thereAndBack.apply 0.5].map fmt
+-- expect: ["0", "1", "0", "0.5", "1", "0.25", "0.75", "1"]
+#eval [fmt 3.0, fmt 1.5, fmt (-2.25), fmt 0.0, fmt 0.1236, fmt (-0.0001)]
+-- expect: ["3", "1.5", "-2.25", "0", "0.124", "0"]
+#eval (fmt sc.duration, sc.clips.size)
+-- expect: ("5", 4)
+-- create's midpoint (drawFrac 0.5 with smooth easing, visible); hidden before its fadeIn; visible after
+-- it; half transparent in the middle of fadeOut; indicate's peak at t = 2.25
+#eval [fmt (sampleObject sc tri 1.0).drawFrac, fmt (sampleObject sc tri 1.0).opacity,
+  fmt (sampleObject sc lbl 0.5).opacity, fmt (sampleObject sc lbl 3.0).opacity,
+  fmt (sampleObject sc lbl 4.5).opacity, fmt (sampleObject sc tri 2.25).scale]
+-- expect: ["0.5", "1", "0", "1", "0.5", "1.15"]
+-- shift, scaleTo, rotateBy at their ends; a moveTo after them
+#eval [fmt (sampleObject sc2 box 1.0).offset.x, fmt (sampleObject sc2 box 1.0).offset.y,
+  fmt (sampleObject sc2 box 2.0).scale, fmt (sampleObject sc2 box 3.0).rot, fmt (sampleObject sc2 box 0.5).offset.x]
+-- expect: ["2", "0", "2", "3.142", "1"]
+#eval fmt (sampleObject (sc2.play (moveTo "box" ⟨-1.0, -1.0⟩ 1.0)) box 4.0).offset.x
+-- expect: "-2"
+-- the morph of a unit square to one moved by 2: halfway at the midpoint, 64 points, all the way at the end,
+-- the source points (resampled) at its start
+#eval (morphInfo (sampleObject sc3 sq1 1.0), morphInfo (sampleObject sc3 sq1 2.0), morphInfo (sampleObject sc3 sq1 0.0))
+-- expect: ("1.5 64", "2.5 64", "0.5 64")
+def rs : Array Vec2 := resample #[⟨0.0, 0.0⟩, ⟨3.0, 0.0⟩, ⟨0.0, 4.0⟩] 64 true
+#eval (rs.size, fmt (rs.getD 0 default).x, fmt (rs.getD 0 default).y, fmt (rs.getD 16 default).x)
+-- expect: (64, "0", "0", "3")
+def plotInfo : Nat × String × String :=
+  match (Mobject.plot "f" (fun x => x * x) (-2.0) 2.0 100).shape with
+  | .polyline pts => (pts.size, fmt (pts.getD 50 default).y, fmt (pts.getD 100 default).y)
+  | _ => (0, "", "")
+#eval plotInfo
+-- expect: (101, "0", "4")
+-- the animated SVG: 4 <animate> (tri: opacity + dash offset; lbl: fadeIn, fadeOut), indicate's
+-- <animateTransform>, begin times, dash offsets, the root element, the label's clip rectangle
+def svg : String := renderSvg sc
+#eval (count svg "<animate ", count svg "<animateTransform", count svg "begin=\"2s\"", count svg "stroke-dashoffset",
+    count svg "<svg ", count svg "</svg>", count svg "<clipPath")
+-- expect: (4, 1, 2, 2, 1, 1, 1)
+-- frames: at t = 0 the triangle is there (drawn 0 %), the label hidden; at t = 3 the label shows
+def f0 : String := renderFrameSvg sc 0.0
+def f3 : String := renderFrameSvg sc 3.0
+#eval (count f0 "hello", count f0 "<polygon", count f0 "stroke-dashoffset=\"100\"", count f3 "hello")
+-- expect: (0, 1, 1, 1)
+-- the viewport: the origin in the middle of 1280 × 720, y up
+def vp : Viewport := Scene.empty.viewport
+#eval (fmt (vp.px ⟨0.0, 0.0⟩).x, fmt (vp.px ⟨0.0, 0.0⟩).y, fmt (vp.px ⟨0.0, 1.0⟩).y, fmt (vp.px ⟨-8.0, 4.5⟩).x)
+-- expect: ("640", "360", "280", "0")
+-- axes on [-5, 5] × [-3, 3]: two arrows, ticks and labels at x = 1..4 and y = 1..2
+def ax : Array Mobject := axes "ax" (-5.0) 5.0 (-3.0) 3.0 {}
+def label3 : String :=
+  match (ax.getD 3 default).shape with
+  | .text s _ _ => s
+  | _ => ""
+#eval (ax.size, (ax.map (fun m => m.name)).toList.take 4, label3)
+-- expect: (14, ["ax-xaxis", "ax-yaxis", "ax-xt0", "ax-xl0"], "1")
+#eval (sc.findObject "lbl").isSome && (sc.findObject "nope").isNone
+-- expect: true

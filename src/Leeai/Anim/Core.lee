@@ -1,0 +1,319 @@
+/-! Scenes for `Leeai.Anim`: two-dimensional vectors, colours, shapes, mobjects (text, lines, arrows,
+circles, rectangles, polygons, polylines, function graphs, dots), easing functions and the clip timeline.
+
+Coordinates are mathematical (y points up); rendering maps them to SVG pixels. A scene is assembled in
+builder style:
+
+```
+def scene : Scene :=
+  Scene.empty
+    |>.add ((Mobject.polygon "tri" #[⟨0, 0⟩, ⟨3, 0⟩, ⟨0, 4⟩]).styled "#58C4DD" "none")
+    |>.add (Mobject.text "title" "Pythagoras" ⟨0, 3.5⟩ 0.6)
+    |>.play (create "tri" 1.5)
+    |>.play (write "title" 1.0)
+    |>.wait 1.0
+    |>.play (indicate "tri" 0.8)
+```
+
+Honest limits (as in the Lean original): text width is approximated as 0.6 of the font size for ASCII
+and 1.0 for CJK (no font metrics), so centring and the `write` reveal are approximate; morphing
+(`transformTo`) only interpolates the points of polygons and polylines (resampled by arc length to the
+same number of points). -/
+import Leeai.Plot.Svg
+
+namespace Leeai.Anim
+
+def pi : Float := 3.141592653589793
+
+/-- A two-dimensional vector (mathematical coordinates). -/
+structure Vec2 where
+  x : Float
+  y : Float
+deriving Inhabited, Repr
+
+namespace Vec2
+def add (a b : Vec2) : Vec2 := ⟨a.x + b.x, a.y + b.y⟩
+def sub (a b : Vec2) : Vec2 := ⟨a.x - b.x, a.y - b.y⟩
+def scale (s : Float) (a : Vec2) : Vec2 := ⟨s * a.x, s * a.y⟩
+def lerp (a b : Vec2) (t : Float) : Vec2 := ⟨a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t⟩
+def dist (a b : Vec2) : Float :=
+  let dx := a.x - b.x
+  let dy := a.y - b.y
+  Float.sqrt (dx * dx + dy * dy)
+instance : Add Vec2 := ⟨Vec2.add⟩
+instance : Sub Vec2 := ⟨Vec2.sub⟩
+end Vec2
+
+/-- A colour as a CSS colour string (`"#58C4DD"`, `"white"`, `"none"`). -/
+abbrev Color := String
+
+/-- manim's usual colours. -/
+namespace Palette
+def blue : Color := "#58C4DD"
+def teal : Color := "#5CD0B3"
+def green : Color := "#83C167"
+def yellow : Color := "#FFFF00"
+def gold : Color := "#F0AC5F"
+def red : Color := "#FC6255"
+def purple : Color := "#9A72AC"
+def pink : Color := "#D147BD"
+def white : Color := "#FFFFFF"
+def grey : Color := "#BBBBBB"
+def darkGrey : Color := "#444444"
+end Palette
+
+/-- The geometry of a mobject (mathematical coordinates). `rect`'s corner is the lower left one. -/
+inductive Shape where
+  | text (s : String) (pos : Vec2) (size : Float)
+  | line (a b : Vec2)
+  | arrow (a b : Vec2)
+  | circle (center : Vec2) (radius : Float)
+  | rect (corner : Vec2) (w h : Float)
+  | polygon (pts : Array Vec2)
+  | polyline (pts : Array Vec2)
+  | dot (pos : Vec2) (radius : Float)
+deriving Inhabited
+
+/-- An object that can be animated. `name` is what clips refer to (with duplicates, the last one wins).
+`strokeWidth` is in SVG pixels; `fillOpacity` applies when `fill ≠ "none"`; `opacity` is the initial
+opacity (animations may override it). -/
+structure Mobject where
+  name : String
+  shape : Shape
+  stroke : Color := Palette.white
+  fill : Color := "none"
+  strokeWidth : Float := 4.0
+  fillOpacity : Float := 0.35
+  opacity : Float := 1.0
+deriving Inhabited
+
+namespace Mobject
+
+/-- Text centred at `pos`, of font size `size` (mathematical units; the original's default is 0.5). -/
+def text (name s : String) (pos : Vec2) (size : Float) : Mobject :=
+  { name := name, shape := .text s pos size, fill := Palette.white }
+
+def line (name : String) (a b : Vec2) : Mobject := { name := name, shape := .line a b }
+
+def arrow (name : String) (a b : Vec2) : Mobject :=
+  { name := name, shape := .arrow a b, fill := Palette.white }
+
+def circle (name : String) (center : Vec2) (radius : Float) : Mobject :=
+  { name := name, shape := .circle center radius }
+
+def rect (name : String) (corner : Vec2) (w h : Float) : Mobject :=
+  { name := name, shape := .rect corner w h }
+
+def polygon (name : String) (pts : Array Vec2) : Mobject := { name := name, shape := .polygon pts }
+
+def polyline (name : String) (pts : Array Vec2) : Mobject := { name := name, shape := .polyline pts }
+
+/-- A filled dot of radius `radius` (the original's default is 0.08). -/
+def dot (name : String) (pos : Vec2) (radius : Float) : Mobject :=
+  { name := name, shape := .dot pos radius, fill := Palette.white, stroke := "none" }
+
+/-- The graph of `f` on `[x0, x1]`: a polyline through `n + 1` samples (the original's default `n` is
+200). -/
+def plot (name : String) (f : Float → Float) (x0 x1 : Float) (n : Nat) : Mobject :=
+  let pts := (Array.range (n + 1)).map (fun i =>
+    let x := x0 + (x1 - x0) * i.toFloat / n.toFloat
+    (⟨x, f x⟩ : Vec2))
+  { name := name, shape := .polyline pts }
+
+/-- Sets the stroke and fill colours. -/
+def styled (m : Mobject) (stroke fill : Color) : Mobject := { m with stroke := stroke, fill := fill }
+
+def withStrokeWidth (m : Mobject) (w : Float) : Mobject := { m with strokeWidth := w }
+
+def withFillOpacity (m : Mobject) (o : Float) : Mobject := { m with fillOpacity := o }
+
+/-- The mean of some points (`⟨0, 0⟩` for none). -/
+def meanPoint (pts : Array Vec2) : Vec2 :=
+  if pts.size == 0 then ⟨0.0, 0.0⟩
+  else
+    let s := pts.foldl (fun (acc : Vec2) p => acc + p) ⟨0.0, 0.0⟩
+    ⟨s.x / pts.size.toFloat, s.y / pts.size.toFloat⟩
+
+/-- The centre of the shape (the pivot of scaling and rotation; roughly the centre of the bounding
+box, the mean of the points for polygons and polylines). -/
+def center (m : Mobject) : Vec2 :=
+  match m.shape with
+  | .text _ pos _ => pos
+  | .line a b => a.lerp b 0.5
+  | .arrow a b => a.lerp b 0.5
+  | .circle c _ => c
+  | .rect corner w h => ⟨corner.x + w / 2.0, corner.y + h / 2.0⟩
+  | .polygon pts => meanPoint pts
+  | .polyline pts => meanPoint pts
+  | .dot pos _ => pos
+
+/-- Approximate text width (mathematical units): 0.6 of the size per ASCII character, 1.0 per CJK one. -/
+def textWidth (s : String) (size : Float) : Float :=
+  size * s.toList.foldl (fun (acc : Float) c => acc + (if c.toNat > 0x2E7F then 1.0 else 0.6)) 0.0
+
+end Mobject
+
+/-- Options of `axes` (the original's optional arguments). -/
+structure AxesOpts where
+  xStep : Float := 1.0
+  yStep : Float := 1.0
+  col : Color := Palette.grey
+
+/-- A whole number printed as `Int64` would print it (truncated towards zero). -/
+def intStr (x : Float) : String :=
+  if Float.lt x 0.0 then (if (0.0 - x).toNat == 0 then "0" else "-" ++ toString (0.0 - x).toNat)
+  else toString x.toNat
+
+/-- The tick mark and label objects at `x`, `x + step`, … below `lim` (`mk i x` makes those of tick `i`). -/
+def tickLoop (fuel : Nat) (mk : Nat → Float → Array Mobject) (x step lim : Float) (i : Nat)
+    (acc : Array Mobject) : Array Mobject :=
+  match fuel with
+  | 0 => acc
+  | f + 1 => if Float.lt x lim then tickLoop f mk (x + step) step lim (i + 1) (acc ++ mk i x) else acc
+
+/-- Coordinate axes with tick marks and number labels, as mobjects whose names start with `pfx`
+(`pfx-xaxis`, `pfx-yaxis`, `pfx-xt0`, `pfx-xl0`, …, `pfx-yt0`, `pfx-yl0`, …). Add them all with
+`Scene.addAll`; each needs its own clip to be animated. -/
+def axes (pfx : String) (x0 x1 y0 y1 : Float) (o : AxesOpts) : Array Mobject :=
+  let col := o.col
+  let xa := (Mobject.arrow (pfx ++ "-xaxis") ⟨x0, 0.0⟩ ⟨x1, 0.0⟩).styled col col
+  let ya := (Mobject.arrow (pfx ++ "-yaxis") ⟨0.0, y0⟩ ⟨0.0, y1⟩).styled col col
+  let xt := fun (i : Nat) (x : Float) =>
+    #[(Mobject.line (pfx ++ "-xt" ++ toString i) ⟨x, -0.08⟩ ⟨x, 0.08⟩).styled col "none",
+      (Mobject.text (pfx ++ "-xl" ++ toString i) (intStr x) ⟨x, -0.32⟩ 0.28).styled col col]
+  let yt := fun (j : Nat) (y : Float) =>
+    #[(Mobject.line (pfx ++ "-yt" ++ toString j) ⟨-0.08, y⟩ ⟨0.08, y⟩).styled col "none",
+      (Mobject.text (pfx ++ "-yl" ++ toString j) (intStr y) ⟨-0.32, y⟩ 0.28).styled col col]
+  let withX := tickLoop 100000 xt o.xStep o.xStep x1 0 #[xa, ya]
+  tickLoop 100000 yt o.yStep o.yStep y1 0 withX
+
+/-! ## Easing functions -/
+
+inductive Easing where
+  | linear | smooth | rushInto | rushFrom | thereAndBack
+deriving Inhabited, DecidableEq, Repr
+
+/-- `linear`; `smooth` is smoothstep; `rushInto` eases in, `rushFrom` eases out; `thereAndBack` goes
+to 1 at the midpoint and back. -/
+def Easing.apply : Easing → Float → Float
+  | .linear, t => t
+  | .smooth, t => t * t * (3.0 - 2.0 * t)
+  | .rushInto, t => t * t
+  | .rushFrom, t => 1.0 - (1.0 - t) * (1.0 - t)
+  | .thereAndBack, t => if Float.lt t 0.5 then 2.0 * t else 2.0 - 2.0 * t
+
+/-! ## The timeline -/
+
+/-- What a clip animates. `create` draws the stroke (`drawFrac` 0 → 1; for text it is `write`); `write`
+reveals text (a growing clip rectangle; for other shapes it is `create`); `shift d` moves by `d`
+(relative); `moveTo p` moves the centre to `p` (absolute, counting earlier moves); `scaleTo s` scales to
+`s` (absolute); `rotateBy a` rotates by `a` radians about the centre (relative); `morphTo pts` morphs a
+polygon or polyline into those points; `indicate` pulses to 1.15 times the size and back. -/
+inductive ClipKind where
+  | fadeIn
+  | fadeOut
+  | create
+  | write
+  | shift (d : Vec2)
+  | moveTo (target : Vec2)
+  | scaleTo (s : Float)
+  | rotateBy (angle : Float)
+  | morphTo (pts : Array Vec2)
+  | indicate
+deriving Inhabited
+
+/-- Whether a clip makes its object appear (objects with one start hidden). -/
+def ClipKind.isIntro : ClipKind → Bool
+  | .fadeIn => true
+  | .create => true
+  | .write => true
+  | _ => false
+
+def ClipKind.isMorph : ClipKind → Bool
+  | .morphTo _ => true
+  | _ => false
+
+/-- One animation on the timeline. -/
+structure Clip where
+  target : String
+  kind : ClipKind
+  start : Float
+  dur : Float
+  easing : Easing := .smooth
+deriving Inhabited
+
+/-- A scene: objects, timeline and frame settings. `cursor` is where the builder puts the next clip. -/
+structure Scene where
+  objects : Array Mobject := #[]
+  clips : Array Clip := #[]
+  cursor : Float := 0.0
+  widthPx : Nat := 1280
+  heightPx : Nat := 720
+  xMin : Float := -8.0
+  xMax : Float := 8.0
+  yMin : Float := -4.5
+  yMax : Float := 4.5
+  background : Color := "#000000"
+deriving Inhabited
+
+/-- An animation to play: target name, kind and duration (built by `fadeIn`, `create`, …). -/
+abbrev Play := String × ClipKind × Float
+
+namespace Scene
+
+def empty : Scene := {}
+
+def add (sc : Scene) (m : Mobject) : Scene := { sc with objects := sc.objects.push m }
+
+def addAll (sc : Scene) (ms : Array Mobject) : Scene := ms.foldl Scene.add sc
+
+/-- Plays one clip at the cursor and advances the cursor by `dur` (the original's default easing is
+`.smooth`). -/
+def playClip (sc : Scene) (target : String) (kind : ClipKind) (dur : Float) (easing : Easing) : Scene :=
+  { sc with
+    clips := sc.clips.push { target := target, kind := kind, start := sc.cursor, dur := dur, easing := easing },
+    cursor := sc.cursor + dur }
+
+/-- Plays several clips together (same start); the cursor advances by the longest. -/
+def playAll (sc : Scene) (items : Array Play) : Scene :=
+  let maxDur := items.foldl (fun (acc : Float) (it : Play) => Float.max acc it.2.2) 0.0
+  let clips := items.foldl (fun (acc : Array Clip) (it : Play) =>
+    acc.push { target := it.1, kind := it.2.1, start := sc.cursor, dur := it.2.2 }) sc.clips
+  { sc with clips := clips, cursor := sc.cursor + maxDur }
+
+/-- Plays one animation: `sc.play (create "tri" 1.5)`. -/
+def play (sc : Scene) (item : Play) : Scene := sc.playClip item.1 item.2.1 item.2.2 .smooth
+
+def wait (sc : Scene) (dur : Float) : Scene := { sc with cursor := sc.cursor + dur }
+
+/-- The total duration (seconds). -/
+def duration (sc : Scene) : Float := sc.cursor
+
+/-- The object named `name` (the last one added under that name). -/
+def findObject (sc : Scene) (name : String) : Option Mobject :=
+  sc.objects.toList.reverse.find? (fun m => m.name == name)
+
+end Scene
+
+/-! ## Animation builders (manim's names). The original's default durations are 1.0, `indicate` 0.8,
+`transformTo` 1.5. -/
+
+def fadeIn (target : String) (dur : Float) : Play := (target, .fadeIn, dur)
+def fadeOut (target : String) (dur : Float) : Play := (target, .fadeOut, dur)
+def create (target : String) (dur : Float) : Play := (target, .create, dur)
+def write (target : String) (dur : Float) : Play := (target, .write, dur)
+def shift (target : String) (d : Vec2) (dur : Float) : Play := (target, .shift d, dur)
+def moveTo (target : String) (p : Vec2) (dur : Float) : Play := (target, .moveTo p, dur)
+def scaleTo (target : String) (s : Float) (dur : Float) : Play := (target, .scaleTo s, dur)
+def rotateBy (target : String) (angle : Float) (dur : Float) : Play := (target, .rotateBy angle, dur)
+def indicate (target : String) (dur : Float) : Play := (target, .indicate, dur)
+
+/-- Morphs `target` into the points of the polygon or polyline `dest`; for other shapes of `dest` it
+falls back to `indicate`. -/
+def transformTo (target : String) (dest : Mobject) (dur : Float) : Play :=
+  match dest.shape with
+  | .polygon pts => (target, .morphTo pts, dur)
+  | .polyline pts => (target, .morphTo pts, dur)
+  | _ => (target, .indicate, dur)
+
+end Leeai.Anim

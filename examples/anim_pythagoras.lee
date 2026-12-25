@@ -1,0 +1,76 @@
+-- The Pythagorean theorem as a manim-style animation (about 14 s, after leanai's sci/anim
+-- examples/Pythagoras.lean): a 3-4-5 right triangle, the squares on its sides, areas 9 + 16 = 25. Writes
+-- the animated SVG build/anim_pythagoras.svg (SMIL: open it in a browser) and four still frames
+-- build/anim_pythagoras_t*.svg. (The original also wrote every frame and encoded an mp4 with ffmpeg;
+-- `writeFrames sc dir 30` still writes the frames.)
+-- expect: scene duration: 14.1s, objects: 15, clips: 17
+-- expect: svg: 23 <animate, 2 <animateTransform, 10 <clipPath
+-- expect: frame t=6.1: 9 objects drawn, t=14.1: 15 objects drawn
+-- expect: wrote build/anim_pythagoras.svg and 4 frames
+import Leeai.Anim
+open Leeai.Anim
+
+def count (s pat : String) : Nat := (s.splitOn pat).length - 1
+
+-- the triangle's vertices: the right angle at A, AB = 3 (base), AC = 4 (left side), BC = 5, scaled by 0.85
+def A : Vec2 := ⟨-3.6, -1.9⟩
+def B : Vec2 := ⟨-1.05, -1.9⟩
+def C : Vec2 := ⟨-3.6, 1.5⟩
+
+def txt (name s : String) (pos : Vec2) (size : Float) (col : Color) : Mobject :=
+  (Mobject.text name s pos size).styled col col
+
+def scene : Scene :=
+  let tri := ((Mobject.polygon "tri" #[A, B, C]).styled Palette.white "#1c1c1c").withFillOpacity 1.0
+  -- the right-angle mark
+  let right := (Mobject.polyline "right" #[⟨A.x + 0.35, A.y⟩, ⟨A.x + 0.35, A.y + 0.35⟩, ⟨A.x, A.y + 0.35⟩]).styled
+    Palette.grey "none"
+  -- the squares on the sides: below the base (a = 3), left of the left side (b = 4), outside the hypotenuse (c = 5)
+  let sqA := (Mobject.polygon "sqA" #[A, B, ⟨B.x, B.y - 2.55⟩, ⟨A.x, A.y - 2.55⟩]).styled Palette.blue Palette.blue
+  let sqB := (Mobject.polygon "sqB" #[A, C, ⟨C.x - 3.4, C.y⟩, ⟨A.x - 3.4, A.y⟩]).styled Palette.teal Palette.teal
+  let sqC := (Mobject.polygon "sqC" #[B, C, ⟨C.x + 3.4, C.y + 2.55⟩, ⟨B.x + 3.4, B.y + 2.55⟩]).styled
+    Palette.gold Palette.gold
+  Scene.empty
+    |>.add tri |>.add right |>.add sqA |>.add sqB |>.add sqC
+    |>.add (txt "title" "畢氏定理" ⟨0.0, 3.65⟩ 0.75 Palette.white)
+    |>.add (txt "la" "a = 3" ⟨-2.3, -1.55⟩ 0.42 Palette.blue)
+    |>.add (txt "lb" "b = 4" ⟨-3.25, -0.2⟩ 0.42 Palette.teal)
+    |>.add (txt "lc" "c = 5" ⟨-2.0, 0.15⟩ 0.42 Palette.gold)
+    |>.add (txt "areaA" "9" ⟨-2.3, -3.2⟩ 0.7 Palette.blue)
+    |>.add (txt "areaB" "16" ⟨-5.3, -0.2⟩ 0.7 Palette.teal)
+    |>.add (txt "areaC" "25" ⟨-0.6, 1.1⟩ 0.7 Palette.gold)
+    |>.add (txt "eq" "a² + b² = c²" ⟨4.3, 1.6⟩ 0.8 Palette.white)
+    |>.add (txt "nums" "9 + 16 = 25" ⟨4.3, 0.4⟩ 0.8 Palette.yellow)
+    |>.add (txt "concl" "兩股平方和 = 斜邊平方" ⟨4.3, -1.2⟩ 0.55 Palette.grey)
+    |>.play (write "title" 1.2)
+    |>.wait 0.3
+    |>.play (create "tri" 1.5)
+    |>.play (fadeIn "right" 0.5)
+    |>.playAll #[fadeIn "la" 0.8, fadeIn "lb" 0.8, fadeIn "lc" 0.8]
+    |>.wait 0.5
+    |>.playAll #[create "sqA" 1.6, create "sqB" 1.6, create "sqC" 1.6]
+    |>.playAll #[fadeIn "areaA" 0.8, fadeIn "areaB" 0.8, fadeIn "areaC" 0.8]
+    |>.wait 0.4
+    |>.play (write "eq" 1.2)
+    |>.play (write "nums" 1.0)
+    |>.play (indicate "sqC" 0.8)
+    |>.play (indicate "eq" 0.8)
+    |>.play (write "concl" 1.2)
+    |>.wait 1.5
+
+/-- The number of objects a frame draws (each is wrapped in one `<g opacity=…>`). -/
+def drawn (frame : String) : Nat := count frame "<g opacity="
+
+def main : IO Unit := do
+  let sc := scene
+  IO.println s!"scene duration: {fmt sc.duration}s, objects: {sc.objects.size}, clips: {sc.clips.size}"
+  let svg := renderSvg sc
+  IO.println ("svg: " ++ toString (count svg "<animate ") ++ " <animate, " ++ toString (count svg "<animateTransform")
+    ++ " <animateTransform, " ++ toString (count svg "<clipPath") ++ " <clipPath")
+  let _ ← IO.FS.createDirAll "build"
+  IO.writeFile "build/anim_pythagoras.svg" svg
+  let times : List (String × Float) := [("1", 1.0), ("4", 4.0), ("6.1", 6.1), ("14.1", 14.1)]
+  for (name, t) in times do
+    IO.writeFile ("build/anim_pythagoras_t" ++ name ++ ".svg") (renderFrameSvg sc t)
+  IO.println s!"frame t=6.1: {drawn (renderFrameSvg sc 6.1)} objects drawn, t=14.1: {drawn (renderFrameSvg sc 14.1)} objects drawn"
+  IO.println s!"wrote build/anim_pythagoras.svg and {times.length} frames"
