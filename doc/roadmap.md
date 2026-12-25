@@ -81,12 +81,12 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.24 | 注意力：Embedding、multi-head attention（causal mask）、Transformer 區塊；序列到序列小任務 | ⬜ |
 | v0.25 | 字元級 GPT：多頭、多層、temperature、top-k 取樣（單頭版本已在 `examples/gpt.lee`） | 🔶 |
 | v0.26 | DDPM：小 U-Net、noise schedule、在 MNIST 上取樣 | ⬜ |
-| v0.27 | GPT-2 small 推論：載入 safetensors 權重，輸出與參考實作相同的 token | ⬜ |
+| v0.27 | 小型 LLM 推論：SmolLM2-135M（使用者要求，取代 GPT-2；Llama 架構：RMSNorm、RoPE、GQA、SwiGLU），載入 Hugging Face 的 safetensors 權重（BF16）與 tokenizer，貪婪解碼輸出與 transformers 參考實作相同的 token；記憶體在 `memcap` 上限內 | ⬜ |
 | v0.28 | 證明 II：softmax 的和為 1、平移不變；LayerNorm 輸出的平均為 0（在 `Rat` 或抽象的有序體上）；ml／rstat 的小性質（例如標準化後平均為 0） | ⬜ |
 | v0.29 | 整張圖在 GPU 上：IREE 的 Metal 後端（輸入就是現有的 linalg MLIR；需要安裝 IREE，先問使用者）或 MLIR `gpu` dialect → SPIR-V → MSL；與 v0.13 的 MPS 路線比較 | ⬜ |
 | v0.30+ | `sci` 的其他套件，每個一版：opt、graph、sym、anim（見「套件」） | ⬜ |
 
-**驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；GPT-2 small 推論與
+**驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；SmolLM2-135M 推論與
 參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；rstat、ml、world 的結果
 與 R／scipy、scikit-learn、gymnasium 在同樣的輸入下相同（浮點誤差內）；每個子套件有測試與範例。
 
@@ -101,6 +101,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | 2026-12-25 | 模型存檔加上 PyTorch `.pt` 格式（使用者要求）：zip 用 Lee 的 `Std.Zip`（使用者要求 zip 由 Lee 做，不在 leeai 實作；對齊需求為 lee-requests #10），pickle 在 `Leeai.Pt` 讀寫；與 torch 2.12.1 互相讀寫驗證；範例 `demo.lee`、`gpt.lee` 參考 irnn 的範例 |
 | 2026-12-25 | 擴大範圍（使用者要求）：除了 nn，加上 ml（像 scikit-learn）、world（像 gym）、rstat（`sci/rstat`，使用者要求名稱用 rstat、API 照 R）、plot（`sci/rplot`），之後再加 `sci` 的其他套件；張量部分由核心擴充（`sci/tensor` 的功能補進 `Leeai.Tensor`／`Linalg`），不另立套件；原 v0.12–v0.18 順延為 v0.22–v0.28。本機的 numpy、scipy、scikit-learn、gymnasium 當參考答案 |
 | 2026-12-25 | 接手 Lee 的 `Std.Tensor`、`Std.TensorAD`、`Std.Nn`（使用者決定；Lee 凍結自己的副本、2.0 移除）：放在 `Leeai.Exact`，與浮點的 `Leeai.Tensor` 分開（用途不同：精確計算與證明），換命名空間避免與 Lee 凍結的頂層 `Vec`／`Matrix`／`Tensor` 衝突；測試 `tests/exact_*.lee`、`tests/reject/exact_shape.lee`（`lee test` 會檢查 `-- error:` 檔案確實編譯失敗）、範例 `examples/exact_xor.lee` |
+| 2026-12-25 | v0.27 的 LLM 測試改用 SmolLM2-135M（使用者要求「GPT-2 不要，改成用 smollm2:135m」） |
 | 2026-12-25 | nn 要經 MLIR 支援 iMac 的 MPS（使用者要求）：先走「MLIR 在 CPU 上跑、重的運算呼叫 MPS」的路線（v0.13），因為 MPS 只要系統內建的框架與 clang（已驗證：`MPSMatrixMultiplication` 在 M3 上可用），不必安裝；整張圖在 GPU 上的路線（IREE Metal、SPIR-V→MSL）排在 v0.29 |
 | 2026-12-25 | 改用發佈版 lee 1.3.0（PATH 上）測試；它沒有二進位檔 I/O，以 `xxd` 繞過 |
 | 2026-12-25 | 自動微分先用追蹤式 tape（`G` monad）而不是編譯器轉換：不必改 Lee，tape 本身就是後端要編譯的 IR |
