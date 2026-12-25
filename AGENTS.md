@@ -49,6 +49,10 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH: the released Lee 1.4.4, installed with
   `cargo install --git https://github.com/ccc-lee/lee --tag v1.4.4 lee`; `LEE=…/lee/target/debug/lee` tries the
   newest unreleased Lee, whose debug VM is much slower). Keep test sizes tiny; use `lee build` for anything heavy.
+- Memory (8 GB, the user's machine froze once): run heavy commands under `scripts/memcap.sh MB cmd…` (kills the
+  process tree above MB; `MEMCAP_REPORT=1` prints the peak); `test.sh` caps every step at `LEEAI_MEM_MB` (3000) and runs
+  `lee test -j 2`. Never run several heavy jobs (training examples, test suites, sub-agents running `lee test`) at once.
+  MLIR training embeds the data as text constants: keep it to a few million numbers (2000 CIFAR images crashed).
 - Never edit the lee repo: write needs into `doc/lee-requests.md` and work around them.
 - Machine: 8 GB iMac, no NVIDIA GPU. Datasets and weights may be downloaded without asking (user, 2026-12-25);
   ask before installing MLIR/LLVM/GPU toolchains. Data goes in `data/` (gitignored).
