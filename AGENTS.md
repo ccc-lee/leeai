@@ -18,6 +18,10 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Data.lee`: `readBytesAt`/`writeBytes` (through `xxd`: Lee 1.3.0 has no binary I/O), IDX/MNIST `Dataset`,
   batches; `Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`. MNIST:
   `scripts/get-mnist.sh` → `data/mnist` (gitignored); examples using it start with `-- needs: data/mnist`.
+- `Mlir.lee`: `Mlir.emit tp outs` (a tape → `@graph` in linalg/tensor/arith/math + `@main` with the values as
+  `dense` constants, printing results as i64 bits), `Mlir.run`/`maxDiff` (mlir-opt + mlir-runner from
+  `LEEAI_MLIR_BIN`, default `/opt/homebrew/opt/llvm/bin`, LLVM 22). A new op needs a `nodeLines` case and a line in
+  `tests/mlir.lee`. Every SSA name inside a node starts with `%n{i}`: give each helper its own suffix.
 - Invariant: a `Tensor s` holds exactly `s.numel` floats. Only the constructors in `Tensor.lee` (`ofFn`, `ofArray`
   which pads/truncates) build one; never write `⟨arr⟩` outside `Tensor.lee` (`Ir.T` in `Ir.lee` is the one exception: node values have the node's size).
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
@@ -49,4 +53,6 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - In `def A.f`, a call `B.f` (same last name) resolves to `A.f` itself: avoid such names (`Safetensors.decode`).
 - `throw` in an `Except` `do` cannot infer its type: write `(Except.error e : Except String Unit)`; `IO` has no
   `throw`: use `die`.
+- Interpolated strings: no string literals inside `{…}` (use a helper), `\{` fails after some interpolations
+  (use `{lb}`); no local functions `let f (x : T) := …` (write `let f := fun (x : T) => …`).
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

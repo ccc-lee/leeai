@@ -1,0 +1,80 @@
+-- The MLIR backend computes every op as the interpreter does (needs mlir-opt and mlir-runner).
+import Leeai
+open Leeai
+open Leeai.V
+
+def rnd (s : Shape) (seed : Nat) : Tensor s := (Tensor.randn s 1.0 (Rng.seed seed)).1
+
+def check (name : String) (g : G (List Nat)) : IO Unit := do
+  let (outs, tp) := g.run
+  let d ← Mlir.maxDiff tp outs s!"build/mlir_{name}"
+  IO.println (if Float.lt d 1e-12 then s!"{name} ok" else s!"{name} FAIL {d}")
+
+def main : IO Unit := do
+  check "elementwise" (do
+    let x ← leaf (rnd [2, 3] 1)
+    let y ← const (Tensor.ofList [2, 3] [0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
+    let a ← add x y
+    let b ← sub a x
+    let c ← mul a b
+    let d ← div c y
+    let e ← scale 2.5 d
+    let f ← addScalar (-1.0) e
+    return [a.id, b.id, c.id, d.id, e.id, f.id])
+  check "unary" (do
+    let x ← leaf (rnd [3, 4] 2)
+    let p ← const (Tensor.ofList [3] [0.5, 1.0, 4.0])
+    let us ← [Unary.neg, .exp, .relu, .sigmoid, .tanh, .square, .gelu, .silu, .abs].mapM (fun u => unary u x)
+    let l ← log p
+    let r ← sqrt p
+    return us.map (·.id) ++ [l.id, r.id])
+  check "broadcast" (do
+    let v ← leaf (rnd [3] 3)
+    let c ← leaf (rnd [2, 1] 4)
+    let a ← broadcast v [2, 3]
+    let b ← broadcast c [2, 3]
+    let s ← sumTo a [3]
+    let t ← sumTo b [2, 1]
+    let u ← sum b
+    let m ← mean a
+    return [a.id, b.id, s.id, t.id, u.id, m.id])
+  check "linear algebra" (do
+    let a ← leaf (rnd [2, 3] 5)
+    let b ← leaf (rnd [3, 4] 6)
+    let m ← matmul a b
+    let t ← transpose m
+    let c ← leaf (rnd [2, 3, 4] 7)
+    let p ← permute [2, 0, 1] c
+    let r ← reshape c [4, 6] (by decide)
+    let f ← flatten m
+    let s0 ← sum f
+    let k ← reshape s0 [1] (by decide)
+    return [m.id, t.id, p.id, r.id, f.id, k.id])
+  check "reductions" (do
+    let c ← leaf (rnd [2, 3, 4] 8)
+    let a ← sumAxis 1 c
+    let b ← maxAxis 2 c
+    let s ← softmax c
+    let l ← logSoftmax c
+    return [a.id, b.id, s.id, l.id])
+  check "gather" (do
+    let e ← leaf (rnd [5, 3] 9)
+    let g ← gatherRows e (Ix.ofList 4 [4, 0, 2, 0])
+    let p ← pick g (Ix.ofList 4 [2, 1, 0, 2])
+    return [g.id, p.id])
+  check "conv" (do
+    let x ← leaf (rnd [2, 2, 6, 6] 10)
+    let w ← leaf (rnd [3, 2, 3, 3] 11)
+    let y0 ← conv2d 1 0 x w
+    let y1 ← conv2d 1 1 x w
+    let y2 ← conv2d 2 1 x w
+    let mp ← maxPool2d 2 y1
+    let ap ← avgPool2d 3 y1
+    return [y0.id, y1.id, y2.id, mp.id, ap.id])
+-- expect: elementwise ok
+-- expect: unary ok
+-- expect: broadcast ok
+-- expect: linear algebra ok
+-- expect: reductions ok
+-- expect: gather ok
+-- expect: conv ok

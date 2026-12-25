@@ -35,7 +35,7 @@ leeai 是用 Lee 寫的 AI 套件：浮點張量、張量運算 IR、自動微�
 | v0.6 | 證明 I：IR 的 VJP 規則在 `Int` 上等於 `Std.AD.deriv`（`grad_spec` 的對應）；矩陣乘法的 VJP 對應 `Std.TensorAD.back` | ⬜ |
 | v0.7 | C／CPU 後端：熱點（matmul、conv、逐項）改由 C 核心執行，結果與 Lee 直譯器相同（浮點容許誤差）；基準測試（等 lee-requests #1–#3；MLIR 先行） | ⏸ |
 | v0.8 | 資料：IDX（MNIST）讀取、資料集與 batch、隨機打亂；safetensors 讀寫（F32／F64／F16／BF16，F32 就近捨入）；`scripts/get-mnist.sh`；`examples/mnist_mlp.lee`（784-64-10，2000 張訓練，測試準確率 85%） | ✅ |
-| v0.9 | MLIR 後端 I（提前，使用者要求；本機已有 Homebrew LLVM 22 的 `mlir-opt`／`mlir-runner`）：IR 的前向圖降到 `linalg`／`tensor`／`arith`／`math`，經 LLVM 跑在 CPU；結果與 Lee 直譯器比對（浮點容許誤差） | ⬜ |
+| v0.9 | MLIR 後端 I（提前，使用者要求；本機已有 Homebrew LLVM 22 的 `mlir-opt`／`mlir-runner`）：IR 的前向圖降到 `linalg`／`tensor`／`arith`／`math`，經 LLVM 跑在 CPU；結果與 Lee 直譯器比對（`Leeai.Mlir`：所有 IR 運算，含 conv／pool（`linalg.conv_2d_nchw_fchw`、`pooling_nchw_*`）與 softmax；輸出以 `arith.bitcast` 印成 64 位元，`tests/mlir.lee` 誤差 < 1e-12） | ✅ |
 | v0.10 | MLIR 後端 II：反向傳播也成為 IR（符號式 VJP 產生節點），整個訓練步驟（前向、反向、最佳化器）編譯成一個 MLIR 函數；MNIST MLP 的訓練改走 MLIR，與直譯器結果相同；基準測試 | ⬜ |
 | v0.11 | CNN：Conv2d（stride、padding）、MaxPool／AvgPool、Flatten；LeNet 在 MNIST 上收斂（走 MLIR） | ⬜ |
 | v0.12 | 正規化與殘差：LayerNorm、BatchNorm、GroupNorm、Dropout、殘差區塊；小型 ResNet（CIFAR-10 子集） | ⬜ |

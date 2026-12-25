@@ -1,0 +1,399 @@
+/-! The MLIR backend: a tape (`Leeai.Autograd`) becomes an MLIR module in
+the `linalg`, `tensor`, `arith` and `math` dialects, which `mlir-opt`
+lowers to LLVM and `mlir-runner` runs on the CPU.
+
+`emit` writes `@graph`, taking every leaf and constant of the tape as an
+argument and returning the chosen nodes, and `@main`, which calls it on
+the tape's values (as `dense` constants) and prints every element of the
+results as the 64 bits of the double (`arith.bitcast` to `i64`), so the
+values come back exactly. The tools are looked up in `LEEAI_MLIR_BIN`
+(default: Homebrew's LLVM). -/
+import Leeai.Autograd
+import Leeai.Data
+
+namespace Leeai
+
+namespace Mlir
+
+/-- A float as an MLIR literal (always with a decimal point). -/
+def lit (x : Float) : String :=
+  if x.isNaN then "0x7FF8000000000000"
+  else if x.isInf then (if Float.lt x 0.0 then "0xFFF0000000000000" else "0x7FF0000000000000")
+  else
+    let s := toString x
+    if "e".isInfixOf s && !(".".isInfixOf s) then s.replace "e" ".0e"
+    else if !(".".isInfixOf s) then s ++ ".0" else s
+
+/-- Element `k` of a list of names. -/
+def ai (a : List String) (k : Nat) : String := a.getD k ""
+
+/-- `{`, for interpolated strings. -/
+def lb : String := "{"
+
+def ty (s : Shape) : String :=
+  if s.isEmpty then "tensor<f64>" else "tensor<" ++ "x".intercalate (s.map toString) ++ "xf64>"
+
+def ity (k : Nat) : String := s!"tensor<{k}xindex>"
+
+def dvars (r : Nat) : List String := (List.range r).map (fun i => s!"d{i}")
+
+/-- The list without element `i`. -/
+def dropAt : List String → Nat → List String
+  | [], _ => []
+  | _ :: xs, 0 => xs
+  | x :: xs, i + 1 => x :: dropAt xs i
+
+/-- `affine_map<(d0, …) -> (e0, …)>`. -/
+def amap (r : Nat) (es : List String) : String :=
+  "affine_map<(" ++ ", ".intercalate (dvars r) ++ ") -> (" ++ ", ".intercalate es ++ ")>"
+
+def idMap (r : Nat) : String := amap r (dvars r)
+
+def iters (ks : List String) : String := "[" ++ ", ".intercalate (ks.map (fun k => "\"" ++ k ++ "\"")) ++ "]"
+
+/-- A `linalg.generic` writing `res` of shape `out` (output map `omap`);
+`ins` are `(value, type, map)`; `init` is the value the output starts
+from (`none`: an empty tensor, every element written); `body` gets the
+block arguments (inputs, then the accumulator) and gives its lines and
+the yielded value. -/
+def generic (res : String) (out : Shape) (omap : String) (its : List String)
+    (ins : List (String × String × String)) (init : Option String)
+    (body : List String → List String × String) : List String :=
+  let n := ins.length
+  let args := (List.range (n + 1)).map (fun i => s!"%{res}_a{i}")
+  let (lines, y) := body args
+  let empty := s!"  %{res}_e = tensor.empty() : {ty out}"
+  let initLines : List String := match init with
+    | none => [empty]
+    | some v => [empty, s!"  %{res}_c = arith.constant {v} : f64",
+        s!"  %{res}_f = linalg.fill ins(%{res}_c : f64) outs(%{res}_e : {ty out}) -> {ty out}"]
+  let outv : String := match init with
+    | none => s!"%{res}_e"
+    | some _ => s!"%{res}_f"
+  let maps := "[" ++ ", ".intercalate (ins.map (fun i => i.2.2) ++ [omap]) ++ "]"
+  let insTxt := if n == 0 then "" else
+    " ins(" ++ ", ".intercalate (ins.map (fun i => i.1)) ++ " : " ++ ", ".intercalate (ins.map (fun i => i.2.1)) ++ ")"
+  initLines ++
+  [s!"  %{res} = linalg.generic {lb}indexing_maps = {maps}, iterator_types = {iters its}}" ++ insTxt ++
+     s!" outs({outv} : {ty out}) {lb}",
+   "  ^bb0(" ++ ", ".intercalate (args.map (fun a => a ++ ": f64")) ++ "):"] ++
+  lines.map (fun l => "    " ++ l) ++
+  [s!"    linalg.yield {y} : f64", s!"  } -> {ty out}"]
+
+/-- An elementwise map of one tensor. -/
+def map1 (res : String) (s : Shape) (x : String) (f : String → String → List String × String) : List String :=
+  let r := s.length
+  generic res s (idMap r) (List.replicate r "parallel") [(x, ty s, idMap r)] none
+    (fun a => f (res ++ "b") (a.getD 0 ""))
+
+/-- An elementwise map of two tensors of the same shape. -/
+def map2 (res : String) (s : Shape) (x y : String) (f : String → String → String → List String × String) :
+    List String :=
+  let r := s.length
+  generic res s (idMap r) (List.replicate r "parallel") [(x, ty s, idMap r), (y, ty s, idMap r)] none
+    (fun a => f (res ++ "b") (a.getD 0 "") (a.getD 1 ""))
+
+/-- The lines computing `u` of `x` into `%{p}_y`. -/
+def unaryBody (u : Unary) (p x : String) : List String × String :=
+  let y := s!"%{p}_y"
+  match u with
+  | .neg => ([s!"{y} = arith.negf {x} : f64"], y)
+  | .exp => ([s!"{y} = math.exp {x} : f64"], y)
+  | .log => ([s!"{y} = math.log {x} : f64"], y)
+  | .relu => ([s!"%{p}_z = arith.constant 0.0 : f64", s!"{y} = arith.maximumf {x}, %{p}_z : f64"], y)
+  | .sigmoid => ([s!"%{p}_1 = arith.constant 1.0 : f64", s!"%{p}_n = arith.negf {x} : f64",
+      s!"%{p}_e = math.exp %{p}_n : f64", s!"%{p}_d = arith.addf %{p}_1, %{p}_e : f64",
+      s!"{y} = arith.divf %{p}_1, %{p}_d : f64"], y)
+  | .tanh => ([s!"{y} = math.tanh {x} : f64"], y)
+  | .sqrt => ([s!"{y} = math.sqrt {x} : f64"], y)
+  | .square => ([s!"{y} = arith.mulf {x}, {x} : f64"], y)
+  | .abs => ([s!"{y} = math.absf {x} : f64"], y)
+  | .gelu => ([s!"%{p}_k = arith.constant 0.7978845608028654 : f64", s!"%{p}_c = arith.constant 0.044715 : f64",
+      s!"%{p}_h = arith.constant 0.5 : f64", s!"%{p}_1 = arith.constant 1.0 : f64",
+      s!"%{p}_x2 = arith.mulf {x}, {x} : f64", s!"%{p}_x3 = arith.mulf %{p}_x2, {x} : f64",
+      s!"%{p}_cx3 = arith.mulf %{p}_c, %{p}_x3 : f64", s!"%{p}_in = arith.addf {x}, %{p}_cx3 : f64",
+      s!"%{p}_u = arith.mulf %{p}_k, %{p}_in : f64", s!"%{p}_t = math.tanh %{p}_u : f64",
+      s!"%{p}_1t = arith.addf %{p}_1, %{p}_t : f64", s!"%{p}_hx = arith.mulf %{p}_h, {x} : f64",
+      s!"{y} = arith.mulf %{p}_hx, %{p}_1t : f64"], y)
+  | .silu => ([s!"%{p}_1 = arith.constant 1.0 : f64", s!"%{p}_n = arith.negf {x} : f64",
+      s!"%{p}_e = math.exp %{p}_n : f64", s!"%{p}_d = arith.addf %{p}_1, %{p}_e : f64",
+      s!"{y} = arith.divf {x}, %{p}_d : f64"], y)
+
+/-- The map reading a tensor of shape `a` while iterating over shape `b`
+(NumPy broadcasting, aligned at the right). -/
+def bcastMap (a b : Shape) : String :=
+  let off := b.length - a.length
+  amap b.length ((List.range a.length).map (fun j =>
+    if a.getD j 0 == 1 && b.getD (j + off) 0 != 1 then "0" else s!"d{j + off}"))
+
+/-- Sum or fold `x : s` down to `b` (which broadcasts to `s`). -/
+def reduceTo (res : String) (s b : Shape) (x : String) (init : String) (op : String) : List String :=
+  let off := s.length - b.length
+  let its := (List.range s.length).map (fun i =>
+    if i < off then "reduction" else if b.getD (i - off) 0 == 1 && s.getD i 0 != 1 then "reduction" else "parallel")
+  generic res b (bcastMap b s) its [(x, ty s, idMap s.length)] (some init)
+    (fun a => ([s!"%{res}_r = {op} {ai a 0}, {ai a 1} : f64"], s!"%{res}_r"))
+
+/-- Fold axis `i` of `x : s` away. -/
+def reduceAxis (res : String) (s : Shape) (i : Nat) (x : String) (init op : String) : List String :=
+  let r := s.length
+  let its := (List.range r).map (fun j => if j == i then "reduction" else "parallel")
+  let omap := amap r (dropAt (dvars r) i)
+  generic res (s.erase i) omap its [(x, ty s, idMap r)] (some init)
+    (fun a => ([s!"%{res}_r = {op} {ai a 0}, {ai a 1} : f64"], s!"%{res}_r"))
+
+/-- `f x (y broadcast along the last axis)` for `x : s`, `y : s` without its last axis. -/
+def withLast (res : String) (s : Shape) (x y : String) (f : String → String → String → List String × String) :
+    List String :=
+  let r := s.length
+  generic res s (idMap r) (List.replicate r "parallel")
+    [(x, ty s, idMap r), (y, ty (s.dropLast), amap r ((dvars r).dropLast))] none
+    (fun a => f (res ++ "b") (a.getD 0 "") (a.getD 1 ""))
+
+def rowMap : String := amap 2 ["d0"]
+def par1 : String := iters ["parallel"]
+def par2 : String := iters ["parallel", "parallel"]
+
+def negInf : String := "0xFFF0000000000000"
+
+/-- Softmax (or log-softmax) of `x : s` over the last axis, into `%res`. -/
+def softmaxLines (res : String) (s : Shape) (x : String) (logs : Bool) : List String :=
+  let r := s.length
+  reduceAxis s!"{res}Sm" s (r - 1) x negInf "arith.maximumf" ++
+  withLast s!"{res}Se" s x s!"%{res}Sm" (fun p a m =>
+    ([s!"%{p}_d = arith.subf {a}, {m} : f64", s!"%{p}_x = math.exp %{p}_d : f64"], s!"%{p}_x")) ++
+  reduceAxis s!"{res}Sz" s (r - 1) s!"%{res}Se" "0.0" "arith.addf" ++
+  (if logs then
+    -- log-softmax: x - m - log z
+    generic res s (idMap r) (List.replicate r "parallel")
+      [(x, ty s, idMap r), (s!"%{res}Sm", ty s.dropLast, amap r (dvars r).dropLast),
+       (s!"%{res}Sz", ty s.dropLast, amap r (dvars r).dropLast)] none
+      (fun a => ([s!"%{res}_d = arith.subf {ai a 0}, {ai a 1} : f64",
+        s!"%{res}_l = math.log {ai a 2} : f64", s!"%{res}_o = arith.subf %{res}_d, %{res}_l : f64"], s!"%{res}_o"))
+  else
+    withLast res s s!"%{res}Se" s!"%{res}Sz" (fun p a z => ([s!"%{p}_o = arith.divf {a}, {z} : f64"], s!"%{p}_o")))
+
+def idxConst (res : String) (ix : Array Nat) : String :=
+  s!"  %{res} = arith.constant dense<[" ++ ", ".intercalate (ix.toList.map toString) ++ s!"]> : {ity ix.size}"
+
+def dimsTxt (s : Shape) : String := "[" ++ ", ".intercalate (s.map toString) ++ "]"
+
+/-- The lines computing node `i` (`%n{i}`). -/
+def nodeLines (tp : Tape) (i : Nat) : List String :=
+  let nd := tp.nodes.getD i default
+  let s := nd.shape
+  let r := s.length
+  let res := s!"n{i}"
+  let arg := fun (k : Nat) => s!"%n{nd.args.getD k 0}"
+  let ash := fun (k : Nat) => (tp.nodes.getD (nd.args.getD k 0) default).shape
+  let x := arg 0
+  let sx := ash 0
+  let sy := ash 1
+  let bin (op : String) : List String :=
+    map2 res s x (arg 1) (fun p a b => ([s!"%{p}_y = {op} {a}, {b} : f64"], s!"%{p}_y"))
+  match nd.op with
+  | .leaf => []
+  | .const => []
+  | .add => bin "arith.addf"
+  | .sub => bin "arith.subf"
+  | .mul => bin "arith.mulf"
+  | .div => bin "arith.divf"
+  | .scale c => map1 res s x (fun p a => ([s!"%{p}_k = arith.constant {lit c} : f64", s!"%{p}_y = arith.mulf %{p}_k, {a} : f64"], s!"%{p}_y"))
+  | .addScalar c => map1 res s x (fun p a => ([s!"%{p}_k = arith.constant {lit c} : f64", s!"%{p}_y = arith.addf {a}, %{p}_k : f64"], s!"%{p}_y"))
+  | .unary u => map1 res s x (fun p a => unaryBody u p a)
+  | .broadcast =>
+    generic res s (idMap r) (List.replicate r "parallel") [(x, ty sx, bcastMap sx s)] none
+      (fun a => ([], a.getD 0 ""))
+  | .sumTo => reduceTo res sx s x "0.0" "arith.addf"
+  | .matmul =>
+    [s!"  %{res}_e = tensor.empty() : {ty s}", s!"  %{res}_c = arith.constant 0.0 : f64",
+     s!"  %{res}_f = linalg.fill ins(%{res}_c : f64) outs(%{res}_e : {ty s}) -> {ty s}",
+     s!"  %{res} = linalg.matmul ins({x}, {arg 1} : {ty sx}, {ty sy}) outs(%{res}_f : {ty s}) -> {ty s}"]
+  | .transpose =>
+    [s!"  %{res}_e = tensor.empty() : {ty s}",
+     s!"  %{res} = linalg.transpose ins({x} : {ty sx}) outs(%{res}_e : {ty s}) permutation = [1, 0]"]
+  | .permute p =>
+    [s!"  %{res}_e = tensor.empty() : {ty s}",
+     s!"  %{res} = linalg.transpose ins({x} : {ty sx}) outs(%{res}_e : {ty s}) permutation = {dimsTxt p}"]
+  | .reshape =>
+    let n := s.numel
+    let flat := s!"tensor<{n}xf64>"
+    let collapse :=
+      if sx.isEmpty then
+        [s!"  %{res}_v = tensor.extract {x}[] : {ty sx}", s!"  %{res}_1 = tensor.from_elements %{res}_v : {flat}"]
+      else if sx.length == 1 then [s!"  %{res}_1 = tensor.cast {x} : {ty sx} to {flat}"]
+      else [s!"  %{res}_1 = tensor.collapse_shape {x} [{dimsTxt (List.range sx.length)}] : {ty sx} into {flat}"]
+    let expand :=
+      if s.isEmpty then
+        [s!"  %{res}_i = arith.constant 0 : index", s!"  %{res}_w = tensor.extract %{res}_1[%{res}_i] : {flat}",
+         s!"  %{res} = tensor.from_elements %{res}_w : {ty s}"]
+      else if s.length == 1 then [s!"  %{res} = tensor.cast %{res}_1 : {flat} to {ty s}"]
+      else [s!"  %{res} = tensor.expand_shape %{res}_1 [{dimsTxt (List.range s.length)}] output_shape {dimsTxt s} : {flat} into {ty s}"]
+    collapse ++ expand
+  | .sumAxis k => reduceAxis res sx k x "0.0" "arith.addf"
+  | .maxAxis k => reduceAxis res sx k x negInf "arith.maximumf"
+  | .softmax => softmaxLines res s x false
+  | .logSoftmax => softmaxLines res s x true
+  | .gatherRows ix =>
+    -- out[q, c] = x[ix[q], c]
+    [idxConst s!"{res}_ix" ix] ++
+    [s!"  %{res}_e = tensor.empty() : {ty s}",
+     s!"  %{res} = linalg.generic {lb}indexing_maps = [{rowMap}, {idMap 2}], iterator_types = {par2}} ins(%{res}_ix : {ity ix.size}) outs(%{res}_e : {ty s}) {lb}",
+     s!"  ^bb0(%{res}_r: index, %{res}_o: f64):",
+     s!"    %{res}_c = linalg.index 1 : index",
+     s!"    %{res}_v = tensor.extract {x}[%{res}_r, %{res}_c] : {ty sx}",
+     s!"    linalg.yield %{res}_v : f64",
+     s!"  } -> {ty s}"]
+  | .pick ix =>
+    -- out[q] = x[q, ix[q]]
+    [idxConst s!"{res}_ix" ix] ++
+    [s!"  %{res}_e = tensor.empty() : {ty s}",
+     s!"  %{res} = linalg.generic {lb}indexing_maps = [{idMap 1}, {idMap 1}], iterator_types = {par1}} ins(%{res}_ix : {ity ix.size}) outs(%{res}_e : {ty s}) {lb}",
+     s!"  ^bb0(%{res}_j: index, %{res}_o: f64):",
+     s!"    %{res}_q = linalg.index 0 : index",
+     s!"    %{res}_v = tensor.extract {x}[%{res}_q, %{res}_j] : {ty sx}",
+     s!"    linalg.yield %{res}_v : f64",
+     s!"  } -> {ty s}"]
+  | .conv2d st pd =>
+    let sp := [sx.getD 0 0, sx.getD 1 0, sx.getD 2 0 + 2 * pd, sx.getD 3 0 + 2 * pd]
+    let padLines := if pd == 0 then [] else
+      [s!"  %{res}_z = arith.constant 0.0 : f64",
+       s!"  %{res}_p = tensor.pad {x} low[0, 0, {pd}, {pd}] high[0, 0, {pd}, {pd}] {lb}",
+       s!"  ^bb0(%{res}_i0: index, %{res}_i1: index, %{res}_i2: index, %{res}_i3: index):",
+       s!"    tensor.yield %{res}_z : f64",
+       s!"  } : {ty sx} to {ty sp}"]
+    let xin := if pd == 0 then x else s!"%{res}_p"
+    padLines ++
+    [s!"  %{res}_e = tensor.empty() : {ty s}", s!"  %{res}_c = arith.constant 0.0 : f64",
+     s!"  %{res}_f = linalg.fill ins(%{res}_c : f64) outs(%{res}_e : {ty s}) -> {ty s}",
+     s!"  %{res} = linalg.conv_2d_nchw_fchw {lb}dilations = dense<1> : tensor<2xi64>, strides = dense<{st}> : tensor<2xi64>} ins({xin}, {arg 1} : {ty sp}, {ty sy}) outs(%{res}_f : {ty s}) -> {ty s}"]
+  | .maxPool2d k =>
+    [s!"  %{res}_w = tensor.empty() : tensor<{k}x{k}xf64>",
+     s!"  %{res}_e = tensor.empty() : {ty s}", s!"  %{res}_c = arith.constant {negInf} : f64",
+     s!"  %{res}_f = linalg.fill ins(%{res}_c : f64) outs(%{res}_e : {ty s}) -> {ty s}",
+     s!"  %{res} = linalg.pooling_nchw_max {lb}dilations = dense<1> : tensor<2xi64>, strides = dense<{k}> : tensor<2xi64>} ins({x}, %{res}_w : {ty sx}, tensor<{k}x{k}xf64>) outs(%{res}_f : {ty s}) -> {ty s}"]
+  | .avgPool2d k =>
+    [s!"  %{res}Pw = tensor.empty() : tensor<{k}x{k}xf64>",
+     s!"  %{res}Pe = tensor.empty() : {ty s}", s!"  %{res}Pc = arith.constant 0.0 : f64",
+     s!"  %{res}Pf = linalg.fill ins(%{res}Pc : f64) outs(%{res}Pe : {ty s}) -> {ty s}",
+     s!"  %{res}_s = linalg.pooling_nchw_sum {lb}dilations = dense<1> : tensor<2xi64>, strides = dense<{k}> : tensor<2xi64>} ins({x}, %{res}Pw : {ty sx}, tensor<{k}x{k}xf64>) outs(%{res}Pf : {ty s}) -> {ty s}"] ++
+    map1 res s s!"%{res}_s" (fun p a => ([s!"%{p}_k = arith.constant {lit (1.0 / (k * k).toFloat)} : f64", s!"%{p}_y = arith.mulf %{p}_k, {a} : f64"], s!"%{p}_y"))
+
+/-- The leaves and constants of a tape: the arguments of `@graph`. -/
+def inputs (tp : Tape) : List Nat :=
+  (List.range tp.nodes.size).filter (fun i => match (tp.nodes.getD i default).op with
+    | .leaf => true
+    | .const => true
+    | _ => false)
+
+/-- The elements from flat index `k` on as nested MLIR brackets. -/
+def nestedLit (a : Array Float) : Shape → Nat → String × Nat
+  | [], k => (lit (a.getD k 0.0), k + 1)
+  | n :: ds, k => Id.run do
+    let mut parts : List String := []
+    let mut k := k
+    for _ in List.range n do
+      let (str, k') := nestedLit a ds k
+      parts := parts ++ [str]
+      k := k'
+    return ("[" ++ ", ".intercalate parts ++ "]", k)
+
+def denseLit (s : Shape) (a : Array Float) : String := "dense<" ++ (nestedLit a s 0).1 ++ ">"
+
+/-- Print every element of `%v : s` as its 64 bits. -/
+def printLines (v : String) (s : Shape) (j : Nat) : List String :=
+  let n := s.numel
+  let flat := s!"tensor<{n}xf64>"
+  let p := s!"o{j}"
+  let collapse :=
+    if s.isEmpty then
+      [s!"  %{p}_v = tensor.extract {v}[] : {ty s}", s!"  %{p}_1 = tensor.from_elements %{p}_v : {flat}"]
+    else if s.length == 1 then [s!"  %{p}_1 = tensor.cast {v} : {ty s} to {flat}"]
+    else [s!"  %{p}_1 = tensor.collapse_shape {v} [{dimsTxt (List.range s.length)}] : {ty s} into {flat}"]
+  collapse ++
+  [s!"  %{p}_lo = arith.constant 0 : index", s!"  %{p}_hi = arith.constant {n} : index",
+   s!"  %{p}_st = arith.constant 1 : index",
+   s!"  scf.for %{p}_i = %{p}_lo to %{p}_hi step %{p}_st {lb}",
+   s!"    %{p}_x = tensor.extract %{p}_1[%{p}_i] : {flat}",
+   s!"    %{p}_b = arith.bitcast %{p}_x : f64 to i64",
+   s!"    func.call @printI64(%{p}_b) : (i64) -> ()",
+   s!"    func.call @printNewline() : () -> ()",
+   "  }"]
+
+/-- An MLIR module computing the nodes `outs` of the tape. -/
+def emit (tp : Tape) (outs : List Nat) : String :=
+  let ins := inputs tp
+  let shape := fun (i : Nat) => (tp.nodes.getD i default).shape
+  let sig := ", ".intercalate (ins.map (fun i => s!"%n{i}: {ty (shape i)}"))
+  let rty := ", ".intercalate (outs.map (fun i => ty (shape i)))
+  let maxOut := outs.foldl Nat.max 0
+  let body := (List.range (maxOut + 1)).foldl (fun acc i => acc ++ nodeLines tp i) []
+  let graph := [s!"func.func @graph({sig}) -> ({rty}) {lb}"] ++ body ++
+    ["  return " ++ ", ".intercalate (outs.map (fun i => s!"%n{i}")) ++ " : " ++ rty, "}"]
+  let consts := ins.map (fun i => s!"  %n{i} = arith.constant {denseLit (shape i) (tp.vals.getD i Array.empty)} : {ty (shape i)}")
+  let call := "  " ++ ", ".intercalate (outs.enum.map (fun (p : Nat × Nat) => s!"%r{p.1}")) ++
+    " = func.call @graph(" ++ ", ".intercalate (ins.map (fun i => s!"%n{i}")) ++ ") : (" ++
+    ", ".intercalate (ins.map (fun i => ty (shape i))) ++ s!") -> ({rty})"
+  let prints := outs.enum.foldl (fun acc (p : Nat × Nat) => acc ++ printLines s!"%r{p.1}" (shape p.2) p.1) []
+  let main := ["func.func private @printI64(i64)", "func.func private @printNewline()",
+    "func.func @main() {"] ++ consts ++ [call] ++ prints ++ ["  return", "}"]
+  "\n".intercalate (graph ++ main) ++ "\n"
+
+/-- The directory of `mlir-opt` and `mlir-runner`. -/
+def binDir : IO String := do
+  return (← IO.getEnv "LEEAI_MLIR_BIN").getD "/opt/homebrew/opt/llvm/bin"
+
+/-- The directory of the runner libraries. -/
+def libDir : IO String := do
+  return (← IO.getEnv "LEEAI_MLIR_LIB").getD "/opt/homebrew/opt/llvm/lib"
+
+/-- The lowering from tensors to LLVM. -/
+def pipeline : List String :=
+  ["--one-shot-bufferize=bufferize-function-boundaries=true", "--convert-linalg-to-loops",
+   "--buffer-deallocation-pipeline", "--expand-strided-metadata", "--lower-affine", "--convert-scf-to-cf",
+   "--convert-math-to-llvm", "--convert-math-to-libm", "--convert-arith-to-llvm", "--finalize-memref-to-llvm",
+   "--convert-func-to-llvm", "--convert-cf-to-llvm", "--reconcile-unrealized-casts"]
+
+/-- A signed decimal (as `printI64` writes it) as 64 bits. -/
+def bitsOf (s : String) : Nat :=
+  if s.startsWith "-" then 18446744073709551616 - (s.drop 1).toNat?.getD 0 else s.toNat?.getD 0
+
+/-- Lower and run a module written by `emit`; the printed doubles. `base`
+names the files written (`base.mlir`, `base.ll.mlir`). -/
+def runModule (src base : String) : IO (Array Float) := do
+  let bin ← binDir
+  let lib ← libDir
+  match ← IO.FS.writeFile (base ++ ".mlir") src with
+  | .ok _ => pure ()
+  | .error e => die (toString e)
+  let _ ← runCmd (bin ++ "/mlir-opt") ([base ++ ".mlir"] ++ pipeline ++ ["-o", base ++ ".ll.mlir"])
+  let out ← runCmd (bin ++ "/mlir-runner") [base ++ ".ll.mlir", "-e", "main", "-entry-point-result=void",
+    s!"-shared-libs={lib}/libmlir_runner_utils.dylib,{lib}/libmlir_c_runner_utils.dylib"]
+  return (out.lines.filter (fun l => !l.trim.isEmpty)).toArray.map (fun l => Float.ofBits (bitsOf l.trim))
+
+/-- Compute nodes `outs` of the tape with MLIR. -/
+def run (tp : Tape) (outs : List Nat) (base : String) : IO (List (Array Float)) := do
+  let flat ← runModule (emit tp outs) base
+  let shape := fun (i : Nat) => (tp.nodes.getD i default).shape
+  let r := outs.foldl (fun (acc : List (Array Float) × Nat) i =>
+    let n := (shape i).numel
+    (acc.1 ++ [flat.extract acc.2 (acc.2 + n)], acc.2 + n)) ([], 0)
+  return r.1
+
+end Mlir
+
+end Leeai
+
+namespace Leeai.Mlir
+
+/-- The largest difference between MLIR's and the interpreter's values of
+the nodes `outs`, relative to `max 1 |interpreter|`. -/
+def maxDiff (tp : Tape) (outs : List Nat) (base : String) : IO Float := do
+  let rs ← run tp outs base
+  let ds := (outs.zip rs).map (fun (p : Nat × Array Float) =>
+    let ref := tp.vals.getD p.1 Array.empty
+    if ref.size != p.2.size then Float.inf else
+    (ref.zipWith p.2 (fun a b => Float.abs (a - b) / Float.max 1.0 (Float.abs a))).foldl Float.max 0.0)
+  return ds.foldl Float.max 0.0
+
+end Leeai.Mlir
