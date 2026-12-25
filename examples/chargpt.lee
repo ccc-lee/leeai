@@ -1,0 +1,54 @@
+-- A character-level GPT built from the library's `Transformer` (2 layers, 2 heads of width 8, pre-norm
+-- blocks with GELU feed-forward) on the 147-line Chinese corpus of gpt.lee: next-character prediction,
+-- trained through MLIR (Adam 3e-3, 15 epochs of one line per step), then sampled with temperature 0.8
+-- and top-k 5, and greedily.
+import Leeai
+open Leeai
+
+def vocabOf (lines : List String) : Array Char :=
+  let add := fun (vs : Array Char) (c : Char) => if vs.contains c then vs else vs.push c
+  (lines.foldl (fun vs l => l.toList.foldl add vs) Array.empty).push '\n'
+
+def encode (vocab : Array Char) (s : String) : Array Nat :=
+  (s.toList.filterMap (fun c => vocab.toList.indexOf? c)).toArray
+
+def decode (vocab : Array Char) (ids : Array Nat) : String :=
+  String.mk (ids.toList.map (fun i => vocab.getD i '?'))
+
+def prompts : List String := ["小貓", "我", "天上", "今天"]
+
+def main : IO Unit := do
+  let r ← IO.FS.readFile "examples/data/gpt-zh.txt"
+  let text ← match r with
+    | .ok t => pure t
+    | .error _ => do
+      die "cannot read examples/data/gpt-zh.txt"
+      pure ""
+  let lines := (text.splitOn "\n").filter (fun l => decide (l.length ≥ 2))
+  let vocab := vocabOf lines
+  let v := vocab.size
+  let eos := v - 1
+  let seqs := lines.map (fun l => encode vocab (l ++ "\n"))
+  let ctx := seqs.foldl (fun m s => Nat.max m (s.size - 1)) 1
+  let pad := fun (a : Array Nat) => a ++ Array.mkArray (ctx - a.size) v
+  let xs := seqs.foldl (fun acc s => acc ++ pad (s.extract 0 (s.size - 1))) Array.empty
+  let ys := seqs.foldl (fun acc s => acc ++ pad (s.extract 1 s.size)) Array.empty
+  let data : IntData := ⟨lines.length, ctx, xs, 1.0, ys, v, v, ctx⟩
+  let (m, st) := (Transformer.init v ctx 2 8 2).run 7
+  IO.eprintln s!"{lines.length} lines, {v} characters, context {ctx}, {st.count} parameters"
+  let epochs := 15
+  let (st, ls) ← Mlir.train st 1 data m.loss epochs (Schedule.constant 3e-3) Method.adamDefault (Rng.seed 3)
+    "build/chargpt"
+  let n := lines.length
+  let avg := fun (e : Nat) => (ls.extract (e * n) (e * n + n)).foldl (· + ·) 0.0 / n.toFloat
+  IO.eprintln s!"epoch losses {(List.range epochs).map (fun e => fmt (avg e) 3)}"
+  let sampled := prompts.map (fun p => decode vocab (m.generate st (encode vocab p) 16 eos 0.8 5 (Rng.seed 42)))
+  let greedy := prompts.map (fun p => decode vocab (m.generate st (encode vocab p) 16 eos 0.0 0 (Rng.seed 42)))
+  for (p, s) in prompts.zip sampled do IO.eprintln s!"{p} → {s} (T 0.8, top-5)"
+  for (p, s) in prompts.zip greedy do IO.eprintln s!"{p} → {s} (greedy)"
+  IO.println s!"loss falls below a third: {decide (avg (epochs - 1) < avg 0 / 3.0)}"
+  IO.println s!"samples extend every prompt: {(prompts.zip sampled).all (fun (q : String × String) => decide (q.2.length > q.1.length))}"
+  IO.println s!"greedy is deterministic: {greedy == prompts.map (fun p => decode vocab (m.generate st (encode vocab p) 16 eos 0.0 0 (Rng.seed 7)))}"
+-- expect: loss falls below a third: true
+-- expect: samples extend every prompt: true
+-- expect: greedy is deterministic: true
