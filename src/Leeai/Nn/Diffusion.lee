@@ -1,0 +1,124 @@
+/-! Denoising diffusion (DDPM, Ho et al. 2020): a linear β schedule, the forward noising
+`x_t = √ᾱ_t x_0 + √(1-ᾱ_t) ε`, sinusoidal time embeddings, an ε-predicting residual MLP denoiser, a
+training set of noised examples packed for `Mlir.train` (inputs, time embedding and target noise in one
+integer row; the loss splits them with constant selection matrices), and ancestral sampling. -/
+import Leeai.Nn.Layers
+import Leeai.Nn.Train
+
+namespace Leeai
+
+namespace Diffusion
+
+structure Sched where
+  steps : Nat
+  betas : Array Float
+  alphaBar : Array Float
+
+/-- β rising linearly from `b0` to `b1` over `steps` steps. -/
+def Sched.linear (steps : Nat) (b0 b1 : Float) : Sched :=
+  let betas := (Array.range steps).map (fun t => b0 + (b1 - b0) * t.toFloat / (Nat.max 1 (steps - 1)).toFloat)
+  let ab := (betas.foldl (fun (acc : Array Float × Float) b => let p := acc.2 * (1.0 - b); (acc.1.push p, p)) (Array.empty, 1.0)).1
+  ⟨steps, betas, ab⟩
+
+/-- `e` sinusoidal features of step `t` (half sines, half cosines, geometric frequencies). -/
+def timeEmb (e t : Nat) : Array Float :=
+  let half := e / 2
+  (Array.range e).map (fun k =>
+    let j := k % half
+    let f := Float.exp (-(Float.log 1000.0) * j.toFloat / (Nat.max 1 half).toFloat)
+    if k < half then Float.sin (t.toFloat * f) else Float.cos (t.toFloat * f))
+
+/-- The constant `[w, k]` matrix selecting columns `from … from+k-1` of a `w`-wide row. -/
+def selector (w off k : Nat) : Tensor [w, k] :=
+  Tensor.ofFn [w, k] (fun i => if i / k == i % k + off then 1.0 else 0.0)
+
+/-- A residual MLP `ε_θ(x_t, t) = x_t + f([x_t, emb])` with `f`: `→ h → h → h (+ skip) → d`, SiLU. The skip
+from `x_t` matters: at large `t`, `ε ≈ x_t`, and an MLP that must learn that identity drifts in sampling. -/
+structure Denoiser (d e h : Nat) where
+  inp : Linear (d + e) h
+  mid : Linear h h
+  mid2 : Linear h h
+  out : Linear h d
+
+def Denoiser.init (d e h : Nat) : Init (Denoiser d e h) := do
+  let a ← Linear.init (d + e) h
+  let b ← Linear.init h h
+  let c ← Linear.init h h
+  let o ← Linear.init h d
+  return ⟨a, b, c, o⟩
+
+def Denoiser.apply {d e h n : Nat} (m : Denoiser d e h) (x : V [n, d + e]) : G (V [n, d]) := do
+  let a ← m.inp.apply x
+  let a ← V.silu a
+  let b ← m.mid.apply a
+  let b ← V.silu b
+  let c ← m.mid2.apply b
+  let c ← V.silu c
+  let r ← V.add a c
+  let o ← m.out.apply r
+  let sel ← V.const (selector (d + e) 0 d)
+  let xt ← V.matmul x sel
+  V.add o xt
+
+/-- Rows of a packed training set: `x_t` (d), the time embedding (e) and `ε` (d), each value `v` stored as
+`round((v + offset) · scale)`. -/
+def offset : Float := 8.0
+def scale : Float := 1000.0
+
+def pack (v : Float) : Nat := (Float.round ((Float.max (-offset) (Float.min offset v) + offset) * scale)).toNat
+
+/-- `copies` noised versions of each image (values in [-1, 1]) with uniform random steps. -/
+def trainingSet (s : Sched) (e : Nat) (images : Array (Array Float)) (copies : Nat) (g : Rng) : IntData × Rng := Id.run do
+  let d := (images.getD 0 Array.empty).size
+  let mut xs : Array Nat := Array.empty
+  let mut g := g
+  for _ in List.range copies do
+    for x0 in images do
+      let (t, g1) := g.below s.steps
+      let (eps, g2) := Rng.many Rng.normal d g1
+      g := g2
+      let ab := s.alphaBar.getD t 1.0
+      let xt := (Array.range d).map (fun k => Float.sqrt ab * x0.getD k 0.0 + Float.sqrt (1.0 - ab) * eps.getD k 0.0)
+      xs := xs ++ (xt ++ timeEmb e t ++ eps).map pack
+  let n := copies * images.size
+  return (⟨n, 2 * d + e, xs, scale, Array.mkArray n 0, 1, 0, 1⟩, g)
+
+/-- The DDPM loss on a packed batch: `mse(ε_θ(x_t, t), ε)`. -/
+def loss {d e h b : Nat} (m : Denoiser d e h) (x : V [b, 2 * d + e]) : G (V []) := do
+  let x ← V.addScalar (-offset) x
+  let sIn ← V.const (selector (2 * d + e) 0 (d + e))
+  let sEps ← V.const (selector (2 * d + e) (d + e) d)
+  let inp ← V.matmul x sIn
+  let eps ← V.matmul x sEps
+  let pred ← m.apply inp
+  mseLoss pred eps
+
+/-- Ancestral sampling of `n` images from pure noise, as in Ho et al.'s code: the predicted `x̂₀` is clipped
+to [-1, 1] and the step draws from the posterior `q(x_{t-1} | x_t, x̂₀)` (variance `β̃_t`). -/
+def sample {d e h : Nat} (m : Denoiser d e h) (st : Store) (s : Sched) (n : Nat) (g : Rng) : Array (Array Float) × Rng := Id.run do
+  let (z, g0) := Rng.many Rng.normal (n * d) g
+  let mut x := z
+  let mut g := g0
+  for k in List.range s.steps do
+    let t := s.steps - 1 - k
+    let emb := timeEmb e t
+    let inp := (Array.range n).foldl (fun acc r => acc ++ x.extract (r * d) (r * d + d) ++ emb) Array.empty
+    let eps := (forwardWith st (do
+      let xv ← V.const (Tensor.ofArray [n, d + e] inp)
+      m.apply xv)).data
+    let beta := s.betas.getD t 0.0
+    let ab := s.alphaBar.getD t 1.0
+    let abPrev := if t == 0 then 1.0 else s.alphaBar.getD (t - 1) 1.0
+    let c0 := Float.sqrt abPrev * beta / (1.0 - ab)
+    let ct := Float.sqrt (1.0 - beta) * (1.0 - abPrev) / (1.0 - ab)
+    let sigma := Float.sqrt (beta * (1.0 - abPrev) / (1.0 - ab))
+    let (noise, g1) := Rng.many Rng.normal (n * d) g
+    g := g1
+    x := (Array.range (n * d)).map (fun i =>
+      let x0 := Float.max (-1.0) (Float.min 1.0 ((x.getD i 0.0 - Float.sqrt (1.0 - ab) * eps.getD i 0.0) / Float.sqrt ab))
+      c0 * x0 + ct * x.getD i 0.0 + (if t == 0 then 0.0 else sigma * noise.getD i 0.0))
+  return ((Array.range n).map (fun r => x.extract (r * d) (r * d + d)), g)
+
+end Diffusion
+
+end Leeai

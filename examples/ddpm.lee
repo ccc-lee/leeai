@@ -1,0 +1,71 @@
+-- needs: data/mnist
+-- leeai: slow (5 minutes: run with ./test.sh --all)
+-- DDPM on MNIST at 14×14 (2×2 average pooling, pixels in [-1, 1]): 200 steps of linear β (1e-4 … 0.1), an
+-- ε-predictor x_t + MLP(x_t, t) (196 + 16 → 256 → 256 → 256 → 196, SiLU) trained through MLIR on 3 noised copies
+-- of 2000 images (40 epochs, Adam with warmup-cosine), then 16 samples (clipped x̂₀, posterior variance), written
+-- as build/ddpm.svg. Checks: the loss falls; samples lie clearly nearer to real digits (nearest-neighbour L2)
+-- than Gaussian noise with the data's per-pixel mean and spread (held-out real digits: 3.83, noise 6.89,
+-- samples 5.38).
+import Leeai
+open Leeai
+open Leeai.Diffusion
+
+def pool14 (x : Array Float) : Array Float :=
+  (Array.range 196).map (fun i =>
+    let r := i / 14
+    let c := i % 14
+    let px := fun (dr dc : Nat) => x.getD ((2 * r + dr) * 28 + 2 * c + dc) 0.0
+    (px 0 0 + px 0 1 + px 1 0 + px 1 1) / 4.0 * 2.0 - 1.0)
+
+def dist2 (a b : Array Float) : Float :=
+  (List.range a.size).foldl (fun s k => s + (a.getD k 0.0 - b.getD k 0.0) * (a.getD k 0.0 - b.getD k 0.0)) 0.0
+
+def nearest (x : Array Float) (data : Array (Array Float)) : Float :=
+  Float.sqrt (data.foldl (fun m y => Float.min m (dist2 x y)) 1.0e300)
+
+def svgGrid (imgs : Array (Array Float)) : String :=
+  let cells := (List.range imgs.size).foldl (fun acc k =>
+    let img := imgs.getD k Array.empty
+    let ox := (k % 8) * 60
+    let oy := (k / 8) * 60
+    (List.range 196).foldl (fun acc i =>
+      let v := Float.max 0.0 (Float.min 1.0 ((img.getD i 0.0 + 1.0) / 2.0))
+      let gray := (v * 255.0).round.toNat
+      acc ++ s!"<rect x=\"{ox + (i % 14) * 4}\" y=\"{oy + (i / 14) * 4}\" width=\"4\" height=\"4\" fill=\"rgb({gray},{gray},{gray})\"/>") acc) ""
+  s!"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"476\" height=\"116\">" ++ cells ++ "</svg>"
+
+def main : IO Unit := do
+  let ds ← Dataset.mnist "data/mnist/train-images-idx3-ubyte" "data/mnist/train-labels-idx1-ubyte" 2000
+  let held ← Dataset.mnist "data/mnist/t10k-images-idx3-ubyte" "data/mnist/t10k-labels-idx1-ubyte" 16
+  let images := (Array.range 2000).map (fun k => pool14 (ds.x.data.extract (k * 784) (k * 784 + 784)))
+  let s := Sched.linear 200 1e-4 0.1
+  let (data, g) := trainingSet s 16 images 3 (Rng.seed 1)
+  let (m, st) := (Denoiser.init 196 16 256).run 2
+  let t0 ← IO.monoMsNow
+  let (st, ls) ← Mlir.train (c := 1) st 100 data (fun x _ => loss m x) 40 (Schedule.warmupCosine 1e-3 1e-5 100 4800) Method.adamDefault g "build/ddpm"
+  let t1 ← IO.monoMsNow
+  let per := ls.size / 40
+  let avg := fun (e : Nat) => (ls.extract (e * per) (e * per + per)).foldl (· + ·) 0.0 / per.toFloat
+  IO.eprintln s!"epoch losses {(List.range 40).map (fun e => fmt (avg e) 3)} ({t1 - t0} ms)"
+  let (samples, g) := sample m st s 16 (Rng.seed 3)
+  let t2 ← IO.monoMsNow
+  IO.eprintln s!"sampled 16 images in {t2 - t1} ms"
+  IO.FS.writeFile "build/ddpm.svg" (svgGrid samples)
+  for k in [0, 1, 2] do
+    let img := samples.getD k Array.empty
+    for r in List.range 14 do
+      IO.eprintln (String.mk ((List.range 14).map (fun c => let v := img.getD (r * 14 + c) 0.0; if v > 0.3 then '#' else if v > -0.3 then '+' else '.')))
+    IO.eprintln ""
+  let mean := (Array.range 196).map (fun i => images.foldl (fun a x => a + x.getD i 0.0) 0.0 / 2000.0)
+  let sd := (Array.range 196).map (fun i => Float.sqrt (images.foldl (fun a x => a + (x.getD i 0.0 - mean.getD i 0.0) * (x.getD i 0.0 - mean.getD i 0.0)) 0.0 / 2000.0))
+  let (z, _) := Rng.many Rng.normal (16 * 196) g
+  let noise := (Array.range 16).map (fun r => (Array.range 196).map (fun i => mean.getD i 0.0 + sd.getD i 0.0 * z.getD (r * 196 + i) 0.0))
+  let dS := samples.foldl (fun a x => a + nearest x images) 0.0 / 16.0
+  let dN := noise.foldl (fun a x => a + nearest x images) 0.0 / 16.0
+  let dR := (List.range 16).foldl (fun a k => a + nearest (pool14 (held.x.data.extract (k * 784) (k * 784 + 784))) images) 0.0 / 16.0
+  IO.eprintln s!"held-out real digits: {fmt dR 2}"
+  IO.eprintln s!"mean distance to the nearest training digit: samples {fmt dS 2}, matched noise {fmt dN 2}"
+  IO.println s!"loss falls below 75% of the first epoch: {decide (avg 39 < 0.75 * avg 0)}"
+  IO.println s!"samples are closer to digits than noise by over 1.0: {decide (dS < dN - 1.0)}"
+-- expect: loss falls below 75% of the first epoch: true
+-- expect: samples are closer to digits than noise by over 1.0: true
