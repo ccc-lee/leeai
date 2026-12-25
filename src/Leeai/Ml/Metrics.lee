@@ -1,0 +1,11 @@
+/-! Metrics (scikit-learn's `sklearn.metrics`). -/
+import Leeai.Tensor
+
+namespace Leeai.Ml
+
+/-- The fraction of equal labels (`accuracy_score`). -/
+def accuracyScore (yTrue yPred : Array Nat) : Float :=
+  let hits := (yTrue.zip yPred).foldl (fun n (p : Nat × Nat) => if p.1 == p.2 then n + 1 else n) 0
+  hits.toFloat / (Nat.max 1 yTrue.size).toFloat
+
+end Leeai.Ml

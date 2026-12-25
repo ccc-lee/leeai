@@ -14,7 +14,7 @@ backward pass as IR with `gradNodes`) on a store's tape and emits:
 
 The result is read back into the store. -/
 import Leeai.Mlir
-import Leeai.Optim
+import Leeai.Nn.Optim
 
 namespace Leeai
 

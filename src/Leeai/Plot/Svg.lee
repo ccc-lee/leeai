@@ -1,0 +1,8 @@
+/-! SVG building blocks. -/
+namespace Leeai.Plot
+
+/-- An SVG document of the given size around `body`. -/
+def svgDoc (w h : Nat) (body : String) : String :=
+  s!"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">" ++ body ++ "</svg>"
+
+end Leeai.Plot

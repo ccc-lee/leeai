@@ -1,0 +1,3 @@
+/-! leeai.world: reinforcement-learning environments in the style of gym (after leanai's `ai/world`): pure
+environments (state → action → next state), a stateful `make` like `gym.make`, renderers, and agents. -/
+import Leeai.World.Space

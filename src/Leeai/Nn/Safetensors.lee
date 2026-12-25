@@ -5,7 +5,7 @@ then the raw little-endian data. Reads F32, F64, F16 and BF16; writes F32
 conversion on bit patterns. -/
 import Std.Json
 import Leeai.Data
-import Leeai.Nn
+import Leeai.Nn.Layers
 
 namespace Leeai
 

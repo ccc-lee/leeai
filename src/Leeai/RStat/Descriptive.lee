@@ -1,0 +1,10 @@
+/-! Descriptive statistics (R's `sum`, `mean`, …). -/
+namespace Leeai.RStat
+
+/-- R's `sum`. -/
+def sum (x : Array Float) : Float := x.foldl (· + ·) 0.0
+
+/-- R's `mean`. -/
+def mean (x : Array Float) : Float := sum x / x.size.toFloat
+
+end Leeai.RStat

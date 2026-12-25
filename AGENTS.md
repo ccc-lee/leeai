@@ -15,12 +15,15 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `Leeai.Exact` (no clash with Lee's top-level copies). `tests/reject/*.lee` start with `-- error: …` and must fail.
 - `Ops.lee`: `TensorOps m T` (instances `Id Tensor` = eval, `Id Dual` = forward, `G V` = reverse); generic
   functions are wrapped as `ScalarFn s` (`⟨f⟩`) and run with `.eval`, `.jvp`, `.grad`.
-- `Nn.lee`: `Store` of parameters, handles `P s` (a training tape starts with every parameter as a leaf, so
+- Layout: core modules in `src/Leeai/`; packages in folders with an umbrella module each: `Nn/` (`Leeai.Nn`),
+  `RStat/`, `Plot/`, `Ml/`, `World/`, `Exact/` (see `doc/roadmap.md`, 套件). nn keeps namespace `Leeai`; the others use
+  `Leeai.RStat`, `Leeai.Plot`, `Leeai.Ml`, `Leeai.World`, `Leeai.Exact`. rstat follows R's API (names, arguments, output).
+- `Nn/Layers.lee`: `Store` of parameters, handles `P s` (a training tape starts with every parameter as a leaf, so
   parameter k is node k: `p.v`), `Init` monad for building models, `Linear`, `Conv2d`, `LeNet`, `mseLoss`, `crossEntropy`,
-  `lossAndGrad`, `forwardWith`; `Optim.lee`: SGD/Adam/AdamW, `Schedule`, `clipGradNorm`.
+  `lossAndGrad`, `forwardWith`; `Nn/Optim.lee`: SGD/Adam/AdamW, `Schedule`, `clipGradNorm`.
 - `Data.lee`: `readBytes`/`writeBytes` (`IO.FS.readBinFile`/`writeBinFile`), `readBytesAt` (a range: `readBinFileRange`), IDX/MNIST `Dataset`,
-  batches; `Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`;
-  `Pt.lee`: PyTorch `.pt` state dicts (zip through `Std.Zip` — never write zip code in leeai, ask Lee — and a small
+  batches; `Nn/Safetensors.lee`: read F32/F64/F16/BF16, write F32/F64, `Store.save`/`load`;
+  `Nn/Pt.lee`: PyTorch `.pt` state dicts (zip through `Std.Zip` — never write zip code in leeai, ask Lee — and a small
   pickle writer/reader), `Store.savePt`/`loadPt` (`…Named` with state-dict names); `tests/data/torch.pt` is from torch. MNIST:
   `scripts/get-mnist.sh` → `data/mnist` (gitignored); examples using it start with `-- needs: data/mnist`.
 - `Mlir.lee`: `Mlir.emit tp outs` (a tape → `@graph` in linalg/tensor/arith/math + `@main` with the values as
@@ -28,7 +31,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   `LEEAI_MLIR_BIN`, default `/opt/homebrew/opt/llvm/bin`, LLVM 22). A new op needs a `nodeLines` case and a line in
   `tests/mlir.lee`. Every SSA name inside a node starts with `%n{i}`: give each helper its own suffix.
   `gradNodes loss wrt` (Autograd) appends the backward pass as IR (with the `…Back` ops; `tests/gradir.lee`).
-  `MlirTrain.lee`: `Mlir.train` compiles a whole training run (batches from an `IntData`, forward, backward, the
+  `Nn/Train.lee`: `Mlir.train` compiles a whole training run (batches from an `IntData`, forward, backward, the
   optimizer, an `scf.for` over the steps) to one program; `Mlir.forward` evaluates a model through MLIR. `IntData` can hold token sequences (`xVocab`, `yLen`,
   padding labels ≥ `classes`) for `crossEntropyMasked`. Trace for
   compiling on `Store.recordTape` (nodes only, no values computed).

@@ -1,15 +1,25 @@
-/-! leeai: AI in Lee. Import this module for everything. -/
+/-! leeai: AI and scientific computing in Lee. Import this module for everything.
+
+The core — shapes, `Float` tensors, the op IR, automatic differentiation, data files, the MLIR backend —
+and packages, each importable alone:
+
+- `Leeai.Nn`: neural networks (layers, losses, optimizers, compiled training, model files);
+- `Leeai.RStat`: statistics with R's API (descriptive statistics, distributions, tests);
+- `Leeai.Plot`: SVG and HTML plots in the style of R's base graphics;
+- `Leeai.Ml`: classical machine learning in the style of scikit-learn;
+- `Leeai.World`: reinforcement-learning environments in the style of gym, and agents;
+- `Leeai.Exact`: tensors over any scalar with shapes in their types, for exact arithmetic and proofs. -/
 import Leeai.Shape
 import Leeai.Rand
 import Leeai.Tensor
 import Leeai.Ir
 import Leeai.Autograd
 import Leeai.Ops
-import Leeai.Nn
-import Leeai.Optim
 import Leeai.Data
-import Leeai.Safetensors
-import Leeai.Pt
 import Leeai.Mlir
-import Leeai.MlirTrain
+import Leeai.Nn
+import Leeai.RStat
+import Leeai.Plot
+import Leeai.Ml
+import Leeai.World
 import Leeai.Exact

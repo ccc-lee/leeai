@@ -1,0 +1,3 @@
+/-! leeai.plot: plots as SVG and interactive HTML, with R's base-graphics API (after leanai's `sci/rplot`):
+`plot`, `lines`, `points`, `abline`, `hist`, `barplot`, `boxplot`. -/
+import Leeai.Plot.Svg

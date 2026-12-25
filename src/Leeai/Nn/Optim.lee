@@ -1,6 +1,6 @@
 /-! Optimizers over a `Store`: SGD with momentum and weight decay, Adam
 and AdamW; learning-rate schedules; gradient clipping by global norm. -/
-import Leeai.Nn
+import Leeai.Nn.Layers
 
 namespace Leeai
 

@@ -1,0 +1,4 @@
+/-! leeai.rstat: statistics with R's API (after leanai's `sci/rstat`): function names, arguments and output
+formats follow R (`mean`, `sd`, `quantile`, `dnorm`/`pnorm`/`qnorm`/`rnorm`, `tTest` for `t.test`, …).
+Data are `Array Float`, R's numeric vectors. -/
+import Leeai.RStat.Descriptive

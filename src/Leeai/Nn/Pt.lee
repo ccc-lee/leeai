@@ -14,7 +14,7 @@ key, "cpu", numel)`.
 (`DoubleStorage`); `Pt.decode`/`Pt.readFile` read float, double, half and
 bfloat16 storages with any offset and strides. -/
 import Std.Zip
-import Leeai.Safetensors
+import Leeai.Nn.Safetensors
 
 namespace Leeai
 

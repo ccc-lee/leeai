@@ -1,0 +1,13 @@
+/-! Action and observation spaces (gym's `spaces`). -/
+namespace Leeai.World
+
+/-- `discrete n`: the actions `0 … n-1`; `box low high`: vectors with each entry in its bounds. -/
+inductive Space where
+  | discrete (n : Nat)
+  | box (low high : Array Float)
+
+def Space.describe : Space → String
+  | .discrete n => s!"Discrete({n})"
+  | .box lo _ => s!"Box({lo.size})"
+
+end Leeai.World

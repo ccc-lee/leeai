@@ -1,0 +1,13 @@
+-- Each package is importable and reachable from `import Leeai`.
+-- expect: 2.5
+-- expect: 0.5
+-- expect: Discrete(2)
+-- expect: true
+import Leeai
+open Leeai
+
+def main : IO Unit := do
+  IO.println (toString (RStat.mean #[1.0, 2.0, 3.0, 4.0]))
+  IO.println (toString (Ml.accuracyScore #[0, 1, 1, 0] #[0, 1, 0, 1]))
+  IO.println (World.Space.discrete 2).describe
+  IO.println (toString ((Plot.svgDoc 10 10 "").startsWith "<svg"))
