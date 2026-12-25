@@ -1,0 +1,75 @@
+-- The roadmap's acceptance check for the backends: the same MLP (4-16-3, tanh) trained on iris by full-batch
+-- SGD for 40 steps from the same initialization, three ways: the interpreter (`lossAndGrad`), the C backend
+-- (each step's loss and gradients computed by the generated C program), and MLIR (`Mlir.train`, the whole run
+-- compiled). The C backend agrees with the interpreter bit for bit; MLIR, which sums the shuffled batch in
+-- another order, within 1e-9.
+-- expect: loss 1.0175 -> 0.5013
+-- expect: C backend = interpreter (losses and parameters, bit for bit): true
+-- expect: MLIR = interpreter (losses and parameters, 1e-9): true
+import Leeai
+import Leeai.Cpu
+open Leeai
+open Leeai.Ml
+
+structure Net where
+  l1 : Linear 4 16
+  l2 : Linear 16 3
+
+def Net.init : Init Net := do
+  let l1 ← Linear.init 4 16
+  let l2 ← Linear.init 16 3
+  return ⟨l1, l2⟩
+
+def Net.apply {n : Nat} (m : Net) (x : V [n, 4]) : G (V [n, 3]) := do
+  let h ← V.tanh (← m.l1.apply x)
+  m.l2.apply h
+
+def steps : Nat := 40
+def lr : Float := 0.1
+
+def iris := loadIris
+def xs : Array Nat := iris.1.data.map (fun v => (Float.round (v * 10.0)).toNat)
+def xT : Tensor [150, 4] := Tensor.ofArray [150, 4] (xs.map (fun k => k.toFloat / 10.0))
+def yT : Tensor [150, 3] := Tensor.ofFn [150, 3] (fun t => if iris.2.getD (t / 3) 0 == t % 3 then 1.0 else 0.0)
+
+def lossOf (m : Net) : G (V []) := do
+  let x ← V.const xT
+  let y ← V.const yT
+  crossEntropyOneHot (← m.apply x) y
+
+def interpStep (m : Net) (acc : Optim × Store × Array Float) (_ : Nat) : Optim × Store × Array Float :=
+  let (o, st, ls) := acc
+  let (l, gs) := lossAndGrad st (lossOf m)
+  let (o, st) := o.step st gs
+  (o, st, ls.push l)
+
+def cpuStep (m : Net) (acc : Optim × Store × Array Float) (_ : Nat) : IO (Optim × Store × Array Float) := do
+  let (o, st, ls) := acc
+  let ((l, gs), tp) := (do
+    let l ← lossOf m
+    let gs ← gradNodes l (List.range st.size)
+    return (l, gs)) st.recordTape
+  let rs ← Cpu.run tp (l.id :: gs) "build/backends_train_cpu"
+  let (o, st) := o.step st (rs.drop 1).toArray
+  return (o, st, ls.push ((rs.headD #[]).getD 0 0.0))
+
+def maxAbs (a b : Array Float) : Float :=
+  if a.size != b.size then Float.inf else (a.zipWith b (fun u v => Float.abs (u - v))).foldl Float.max 0.0
+
+def storeDiff (a b : Store) : Float :=
+  (List.range a.size).foldl (fun m k => Float.max m (maxAbs (a.vals.getD k #[]) (b.vals.getD k #[]))) 0.0
+
+def main : IO Unit := do
+  let (m, st0) := Net.init.run 0
+  let o0 := Optim.new Method.sgdPlain (Schedule.constant lr)
+  let (_, stI, lI) := (List.range steps).foldl (interpStep m) (o0, st0, #[])
+  let (_, stC, lC) ← (List.range steps).foldlM (cpuStep m) (o0, st0, #[])
+  let data : IntData := ⟨150, 4, xs, 10.0, iris.2, 3, 0, 1⟩
+  let (stM, lM) ← Mlir.train st0 150 data (fun x y => do crossEntropyOneHot (← m.apply x) y) steps
+    (Schedule.constant lr) Method.sgdPlain (Rng.seed 1) "build/backends_train_mlir"
+  IO.println s!"loss {fmt (lI.getD 0 0.0) 4} -> {fmt (lI.getD (steps - 1) 0.0) 4}"
+  let cOk := maxAbs lI lC == 0.0 && storeDiff stI stC == 0.0
+  IO.println s!"C backend = interpreter (losses and parameters, bit for bit): {cOk}"
+  let dM := Float.max (maxAbs lI lM) (storeDiff stI stM)
+  IO.eprintln s!"MLIR max difference {dM}"
+  IO.println s!"MLIR = interpreter (losses and parameters, 1e-9): {Float.lt dM 1e-9}"

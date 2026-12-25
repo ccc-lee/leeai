@@ -48,6 +48,10 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - `Sym/` (namespace `Leeai.Sym`, sympy-like): `Q` rationals, `Expr` with `norm` (canonical form; prints like sympy's
   `str`), `Calculus` (`expand`, `diff`, `integrate`, `solve`, `linsolve`, `series`, `limit`, `latex`). `expand` must not
   go through `norm` on products of sums (norm folds `(x+1)*(x+1)` back into a power): use `distribute`.
+- `Cpu.lee` (not in the umbrella; import `Leeai.Cpu`): `Cpu.emit`/`run`/`maxDiff`/`runStats` compile a tape to one C
+  program (f64, bit-identical to the interpreter: keep each kernel's summation order and `-ffp-contract=off`); a new op
+  needs a kernel case there and a line in `tests/cpu.lee`. `lee build -o build/X` writes `build/X.c`: give generated
+  files another base name.
 - `Metal.lee` (not in the umbrella; import `Leeai.Metal`): `Metal.emit`/`run`/`maxDiff` run a tape on the GPU with
   generated MSL (one kernel per node, one thread per output element, f32) through `runtime/metal/leeai_metal.m`
   (built by `/usr/bin/clang` into `build/`); a new op needs a kernel case there and a line in `tests/metal.lee`.

@@ -1,0 +1,71 @@
+-- The benchmark: one training step's tape of an MLP (784-128-10, batch 256, random data; the forward
+-- pass, the loss and its gradient as IR through `gradNodes`), as in examples/metal_bench.lee, computed
+-- by the interpreter, by MLIR on the CPU (f64), by leeai's generated C (f64, `Leeai.Cpu`) and by
+-- leeai's Metal kernels (f32). The C program must agree with the interpreter; the times go to stderr.
+import Leeai.Cpu
+import Leeai.Metal
+open Leeai
+open Leeai.V
+
+def rnd (s : Shape) (std : Float) (seed : Nat) : Tensor s := (Tensor.randn s std (Rng.seed seed)).1
+
+def step : G (List Nat) := do
+  let x ← const (rnd [256, 784] 1.0 1)
+  let w1 ← leaf (rnd [784, 128] 0.05 2)
+  let b1 ← leaf (rnd [128] 0.1 3)
+  let w2 ← leaf (rnd [128, 10] 0.1 4)
+  let b2 ← leaf (rnd [10] 0.1 5)
+  let h ← relu (← addRow (← matmul x w1) b1)
+  let logits ← addRow (← matmul h w2) b2
+  let lp ← logSoftmax logits
+  let picked ← pick lp (Ix.ofList 256 ((List.range 256).map (fun i => (i * 7) % 10)))
+  let loss ← neg (← mean picked)
+  let gs ← gradNodes loss [w1.id, b1.id, w2.id, b2.id]
+  return loss.id :: gs
+
+/-- The largest difference relative to `max 1 |reference|`. -/
+def relErr (tp : Tape) (outs : List Nat) (rs : List (Array Float)) : Float :=
+  ((outs.zip rs).map (fun (p : Nat × Array Float) =>
+    let ref := tp.vals.getD p.1 Array.empty
+    if ref.size != p.2.size then Float.inf else
+    (ref.zipWith p.2 (fun a b =>
+      let e := Float.abs (a - b) / Float.max 1.0 (Float.abs a)
+      if e.isNaN then Float.inf else e)).foldl Float.max 0.0)).foldl Float.max 0.0
+
+def ms (t0 t1 : Nat) : String := fmt ((t1 - t0).toFloat / 1000000.0) 1
+
+def rmQuiet (path : String) : IO Unit := do
+  match ← IO.FS.removeFile path with
+  | _ => pure ()
+
+def main : IO Unit := do
+  let t0 ← IO.monoNanosNow
+  let (outs, tp) := step.run
+  let loss := (tp.vals.getD (outs.headD 0) Array.empty).getD 0 0.0
+  IO.eprintln s!"tape: {tp.nodes.size} nodes, loss {fmt loss 4}"
+  let t1 ← IO.monoNanosNow
+  IO.eprintln s!"interpreter (f64): {ms t0 t1} ms"
+  let rm ← Mlir.runOn .cpu tp outs "build/cpu_bench_mlir"
+  let t2 ← IO.monoNanosNow
+  IO.eprintln s!"mlir cpu (f64, compile + run): {ms t1 t2} ms, error {relErr tp outs rm}"
+  -- a fresh build: emit, compile, write the data, one run, read back
+  rmQuiet "build/cpu_bench_gen.c"
+  rmQuiet "build/cpu_bench_gen.bin"
+  let (r1, s1) ← Cpu.runStats tp outs "build/cpu_bench_gen" 1
+  let t3 ← IO.monoNanosNow
+  let e := relErr tp outs r1
+  IO.eprintln s!"cpu (f64, emit + compile + first run): {ms t2 t3} ms, error {e}"
+  IO.eprintln s!"  {s1}"
+  -- the source is unchanged: the binary is reused; 20 runs of the kernels
+  let (r2, s2) ← Cpu.runStats tp outs "build/cpu_bench_gen" 20
+  let t4 ← IO.monoNanosNow
+  let e2 := relErr tp outs r2
+  IO.eprintln s!"cpu (f64, cached binary, 20 runs): {ms t3 t4} ms, error {e2}"
+  IO.eprintln s!"  {s2}"
+  let (rg, sg) ← Metal.runStats tp outs "build/cpu_bench_metal" 20
+  let t5 ← IO.monoNanosNow
+  IO.eprintln s!"metal (f32, emit + compile + 20 runs): {ms t4 t5} ms, error {relErr tp outs rg}"
+  IO.eprintln s!"  {sg}"
+  let worst := Float.max e e2
+  IO.println (if Float.lt worst 1e-12 then "cpu agrees with the interpreter (1e-12)" else s!"cpu differs: {worst}")
+-- expect: cpu agrees with the interpreter (1e-12)

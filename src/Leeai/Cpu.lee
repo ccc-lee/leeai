@@ -1,0 +1,514 @@
+/-! The C/CPU backend: a whole tape (`Leeai.Autograd`) runs as one generated C program, in `f64`.
+
+`emit` writes C source with one function per computed node (leaves and constants are data): plain
+loops over the node's output, every shape baked in as a constant. Each kernel adds in the same order
+as the interpreter (`Op.eval`, `Leeai.Tensor`), and the program is compiled with
+`-ffp-contract=off` (no fused multiply-adds), so the results agree with the interpreter's to the last
+bit or nearly (only `libm` could differ). Matrix products run in register tiles of 4 × 8 outputs,
+each still summed over k in the interpreter's order; `sumAxis`, `scatterRows`, `unpick` and
+`maxPoolBack` scatter like the interpreter; the rest gather over the output element (as
+`Leeai.Metal`'s kernels do).
+
+There is no FFI (lee-requests #1/#2): `runStats` writes `base.c` and the leaves' and constants'
+values as little-endian `f64`s to `base.data`, builds `base.bin` with the system clang (`-O3
+-march=native`, falling back to `-O2`) only when the source text changed, runs it, and reads the
+outputs back from `base.out` (the same binary format). -/
+import Leeai.Mlir
+
+namespace Leeai
+
+namespace Cpu
+
+/-- `{`, for interpolated strings. -/
+def lb : String := "{"
+
+/-- A float as a C `double` expression (`toString` is the shortest decimal that reads back exactly). -/
+def flit (x : Float) : String :=
+  if x.isNaN then "NAN"
+  else if x.isInf then (if Float.lt x 0.0 then "(-INFINITY)" else "INFINITY")
+  else
+    let s := toString x
+    let t := if ".".isInfixOf s || "e".isInfixOf s then s else s ++ ".0"
+    "(" ++ t ++ ")"
+
+/-- A `long` literal. -/
+def L (n : Nat) : String := s!"{n}L"
+
+def dm (s : Shape) (i : Nat) : Nat := s.getD i 0
+
+/-- `body` inside nested `for` loops over `(variable, extent)`. -/
+def loops (ls : List (String × Nat)) (body : List String) : List String :=
+  ls.foldr (fun (p : String × Nat) (acc : List String) =>
+    [s!"for (long {p.1} = 0; {p.1} < {L p.2}; {p.1}++) {lb}"] ++ acc.map (fun x => "  " ++ x) ++ ["}"]) body
+
+/-- `body` for every output element `g < n`. -/
+def each (n : Nat) (body : List String) : List String := loops [("g", n)] body
+
+/-- `o` set to zero (`n` elements). -/
+def zero (n : Nat) : List String := [s!"memset(o, 0, {L n} * sizeof(double));"]
+
+/-- `o` a copy of `a0`. -/
+def copy (n : Nat) : List String := [s!"memcpy(o, a0, {L n} * sizeof(double));"]
+
+/-- `long i{j} = …;`: the multi-index of element `g` of shape `s`. -/
+def idxLines (s : Shape) : List String :=
+  let st := Shape.strides s
+  (List.range s.length).map (fun j => s!"long i{j} = (g / {L (st.getD j 1)}) % {L (s.getD j 1)};")
+
+/-- The flat index into shape `s` of the multi-index `es` (expressions). -/
+def flatOf (s : Shape) (es : List String) : String :=
+  let ts := (List.zip (Shape.strides s) es).map (fun (p : Nat × String) => s!"{p.2} * {L p.1}")
+  if ts.isEmpty then "0L" else " + ".intercalate ts
+
+/-- `u x` for the variable `x` (as `Unary.f`). -/
+def ufExpr : Unary → String
+  | .neg => "(-x)"
+  | .exp => "exp(x)"
+  | .log => "log(x)"
+  | .relu => "(x < 0.0 ? 0.0 : x)"
+  | .sigmoid => "lf_sigmoid(x)"
+  | .tanh => "tanh(x)"
+  | .sqrt => "sqrt(x)"
+  | .square => "(x * x)"
+  | .gelu => "lf_gelu(x)"
+  | .silu => "(x * lf_sigmoid(x))"
+  | .abs => "fabs(x)"
+
+/-- `u'` at input `x` with output `y` (as `Unary.d`). -/
+def udExpr : Unary → String
+  | .neg => "(-1.0)"
+  | .exp => "y"
+  | .log => "(1.0 / x)"
+  | .relu => "(0.0 < x ? 1.0 : 0.0)"
+  | .sigmoid => "(y * (1.0 - y))"
+  | .tanh => "(1.0 - y * y)"
+  | .sqrt => "(0.5 / y)"
+  | .square => "(2.0 * x)"
+  | .gelu => "lf_gelu_d(x)"
+  | .silu => "lf_silu_d(x)"
+  | .abs => "(x < 0.0 ? -1.0 : (0.0 < x ? 1.0 : 0.0))"
+
+def prelude : String := "#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+static inline double lf_sigmoid(double x) { return 1.0 / (1.0 + exp(-x)); }
+static inline double lf_gelu(double x) {
+  return 0.5 * x * (1.0 + tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)));
+}
+static inline double lf_gelu_d(double x) {
+  double u = 0.7978845608028654 * (x + 0.044715 * x * x * x);
+  double t = tanh(u);
+  return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * 0.7978845608028654 * (1.0 + 3.0 * 0.044715 * x * x);
+}
+static inline double lf_silu_d(double x) { double s = lf_sigmoid(x); return s + x * s * (1.0 - s); }
+/* o = a b for a: [m, k], b: [k, n], in tiles of 4 rows by 8 columns held in registers; every element
+   is 0.0 plus its products in order of p, as in the interpreter's i-k-j loops. */
+static inline void lf_matmul(double *restrict o, const double *restrict a, const double *restrict b,
+                             long m, long k, long n) {
+  long r = 0;
+  for (; r + 4 <= m; r += 4) {
+    long j0 = 0;
+    for (; j0 + 8 <= n; j0 += 8) {
+      double acc[4][8] = {{0.0}};
+      for (long p = 0; p < k; p++) {
+        const double *restrict bp = b + p * n + j0;
+        for (int i = 0; i < 4; i++) {
+          double x = a[(r + i) * k + p];
+          for (int jj = 0; jj < 8; jj++) acc[i][jj] += x * bp[jj];
+        }
+      }
+      for (int i = 0; i < 4; i++) for (int jj = 0; jj < 8; jj++) o[(r + i) * n + j0 + jj] = acc[i][jj];
+    }
+    for (; j0 < n; j0++)
+      for (int i = 0; i < 4; i++) {
+        double t = 0.0;
+        for (long p = 0; p < k; p++) t += a[(r + i) * k + p] * b[p * n + j0];
+        o[(r + i) * n + j0] = t;
+      }
+  }
+  for (; r < m; r++)
+    for (long j = 0; j < n; j++) {
+      double t = 0.0;
+      for (long p = 0; p < k; p++) t += a[r * k + p] * b[p * n + j];
+      o[r * n + j] = t;
+    }
+}
+static double now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+"
+
+/-- A file-scope index table of `k` entries (`ix` padded with zeros, as `Ix.ofList` reads it). -/
+def table (name : String) (ix : Array Nat) (k : Nat) : String :=
+  let xs := if k == 0 then #["0L"] else (Array.range k).map (fun j => L (ix.getD j 0))
+  s!"static const long {name}[{xs.size}] = {lb}" ++ Mlir.joinA ", " xs ++ "};"
+
+/-- The file-scope lines and the body of the function of node `i` (`o` is its buffer, `a0`, `a1`,
+`a2` its arguments'). -/
+def kernelBody (nd : Node) (sx sy : Shape) (i : Nat) : List String × List String :=
+  let s := nd.shape
+  let n := s.numel
+  let tb := s!"ix{i}"
+  match nd.op with
+  | .leaf => ([], [])
+  | .const => ([], [])
+  | .add => ([], each n ["o[g] = a0[g] + a1[g];"])
+  | .sub => ([], each n ["o[g] = a0[g] - a1[g];"])
+  | .mul => ([], each n ["o[g] = a0[g] * a1[g];"])
+  | .div => ([], each n ["o[g] = a0[g] / a1[g];"])
+  | .scale c => ([], each n [s!"o[g] = {flit c} * a0[g];"])
+  | .addScalar c => ([], each n [s!"o[g] = a0[g] + {flit c};"])
+  | .unary f => ([], each n ["double x = a0[g];", s!"o[g] = {ufExpr f};"])
+  | .unaryBack f =>
+    ([], each n ["double x = a0[g];", "double y = a1[g];", "(void)x; (void)y;", s!"o[g] = a2[g] * {udExpr f};"])
+  | .broadcast =>
+    if sx == s then ([], copy n) else
+    let off := s.length - sx.length
+    let es := (List.range sx.length).map (fun j => if sx.getD j 0 == 1 then "0L" else s!"i{j + off}")
+    ([], each n (idxLines s ++ [s!"o[g] = a0[{flatOf sx es}];"]))
+  | .sumTo =>
+    if sx == s then ([], copy n) else
+    -- the node's shape `s` broadcasts to the argument's `sx`: loop over the axes that were spread,
+    -- outer axes first, so the elements are added in the interpreter's (flat) order
+    let off := sx.length - s.length
+    let free := fun (t : Nat) => decide (t < off) || s.getD (t - off) 0 == 1
+    let ls := ((List.range sx.length).filter free).map (fun t => (s!"l{t}", sx.getD t 0))
+    let es := (List.range sx.length).map (fun t => if free t then s!"l{t}" else s!"i{t - off}")
+    ([], each n (idxLines s ++ ["double acc = 0.0;"] ++ loops ls [s!"acc += a0[{flatOf sx es}];"] ++ ["o[g] = acc;"]))
+  | .matmul => ([], [s!"lf_matmul(o, a0, a1, {L (dm sx 0)}, {L (dm sx 1)}, {L (dm s 1)});"])
+  | .transpose =>
+    let m := dm sx 0
+    let nc := dm sx 1
+    ([], loops [("r", nc), ("c", m)] [s!"o[r * {L m} + c] = a0[c * {L nc} + r];"])
+  | .permute p =>
+    let st := Shape.strides sx
+    let ts := (List.range p.length).map (fun j => s!"i{j} * {L (st.getD (p.getD j 0) 0)}")
+    let e := if ts.isEmpty then "0L" else " + ".intercalate ts
+    ([], each n (idxLines s ++ [s!"o[g] = a0[{e}];"]))
+  | .reshape => ([], copy n)
+  | .sumAxis k =>
+    let (a, d, b) := Tensor.split3 sx k
+    ([], zero n ++ loops [("a", a), ("j", d), ("b", b)] [s!"o[a * {L b} + b] += a0[(a * {L d} + j) * {L b} + b];"])
+  | .maxAxis k =>
+    let (a, d, b) := Tensor.split3 sx k
+    ([], each n ["o[g] = -INFINITY;"] ++
+      loops [("a", a), ("j", d), ("b", b)]
+        [s!"o[a * {L b} + b] = fmax(o[a * {L b} + b], a0[(a * {L d} + j) * {L b} + b]);"])
+  | .softmax =>
+    let dl := Tensor.lastDim s
+    let rows := if dl == 0 then 0 else n / dl
+    ([], loops [("r", rows)]
+      ([s!"const double *restrict x = a0 + r * {L dl};", s!"double *restrict y = o + r * {L dl};",
+        "double m = -INFINITY;", s!"for (long j = 0; j < {L dl}; j++) m = fmax(m, x[j]);",
+        "double z = 0.0;", s!"for (long j = 0; j < {L dl}; j++) z += exp(x[j] - m);",
+        s!"for (long j = 0; j < {L dl}; j++) y[j] = exp(x[j] - m) / z;"]))
+  | .logSoftmax =>
+    let dl := Tensor.lastDim s
+    let rows := if dl == 0 then 0 else n / dl
+    ([], loops [("r", rows)]
+      ([s!"const double *restrict x = a0 + r * {L dl};", s!"double *restrict y = o + r * {L dl};",
+        "double m = -INFINITY;", s!"for (long j = 0; j < {L dl}; j++) m = fmax(m, x[j]);",
+        "double z = 0.0;", s!"for (long j = 0; j < {L dl}; j++) z += exp(x[j] - m);",
+        "double lz = m + log(z);", s!"for (long j = 0; j < {L dl}; j++) y[j] = x[j] - lz;"]))
+  | .gatherRows ix =>
+    let nr := dm sx 0
+    let d := dm sx 1
+    let k := dm s 0
+    ([table tb ix k], loops [("r", k)]
+      [s!"long row = {tb}[r];",
+       s!"for (long c = 0; c < {L d}; c++) o[r * {L d} + c] = row < {L nr} ? a0[row * {L d} + c] : 0.0;"])
+  | .pick ix =>
+    let m := dm sx 0
+    let nc := dm sx 1
+    ([table tb ix m], each n [s!"long p = g * {L nc} + {tb}[g];", s!"o[g] = p < {L (m * nc)} ? a0[p] : 0.0;"])
+  | .conv2d st pd =>
+    let c := dm sx 1
+    let h := dm sx 2
+    let w := dm sx 3
+    let kh := dm sy 2
+    let kw := dm sy 3
+    ([], each n (idxLines s ++ ["double acc = 0.0;"] ++
+      loops [("ch", c), ("uu", kh)]
+        ([s!"long r = i2 * {L st} + uu;", s!"if (r < {L pd} || r >= {L (h + pd)}) continue;"] ++
+         loops [("vv", kw)]
+          [s!"long q = i3 * {L st} + vv;", s!"if (q < {L pd} || q >= {L (w + pd)}) continue;",
+           s!"acc += a0[((i0 * {L c} + ch) * {L h} + (r - {L pd})) * {L w} + (q - {L pd})] * a1[((i1 * {L c} + ch) * {L kh} + uu) * {L kw} + vv];"]) ++
+      ["o[g] = acc;"]))
+  | .maxPool2d k =>
+    let h := dm sx 2
+    let w := dm sx 3
+    ([], each n (idxLines s ++ [s!"long bc = i0 * {L (dm s 1)} + i1;", "double m = -INFINITY;"] ++
+      loops [("t", k * k)] [s!"m = fmax(m, a0[(bc * {L h} + i2 * {L k} + t / {L k}) * {L w} + i3 * {L k} + t % {L k}]);"] ++
+      ["o[g] = m;"]))
+  | .avgPool2d k =>
+    let h := dm sx 2
+    let w := dm sx 3
+    ([], each n (idxLines s ++ [s!"long bc = i0 * {L (dm s 1)} + i1;", "double acc = 0.0;"] ++
+      loops [("t", k * k)] [s!"acc += a0[(bc * {L h} + i2 * {L k} + t / {L k}) * {L w} + i3 * {L k} + t % {L k}];"] ++
+      [s!"o[g] = acc / {flit (k * k).toFloat};"]))
+  | .maxAxisBack k =>
+    -- [x, y, g]: g to the first element of x along axis k equal to the maximum y (`Ir.maxAxisBack`)
+    let (a, d, b) := Tensor.split3 s k
+    ([], zero n ++ loops [("a", a), ("b", b)]
+      [s!"double m = a1[a * {L b} + b];", "long jb = 0;",
+       s!"for (long j = 0; j < {L d}; j++) if (a0[(a * {L d} + j) * {L b} + b] == m) {lb} jb = j; break; }",
+       s!"o[(a * {L d} + jb) * {L b} + b] = a2[a * {L b} + b];"])
+  | .scatterRows ix =>
+    let k := ix.size
+    let d := dm s 1
+    let nr := dm s 0
+    ([table tb ix k], zero n ++ loops [("j", k)]
+      [s!"long r = {tb}[j];",
+       s!"if (r < {L nr}) for (long c = 0; c < {L d}; c++) o[r * {L d} + c] += a0[j * {L d} + c];"])
+  | .unpick ix =>
+    let m := dm s 0
+    let nc := dm s 1
+    ([table tb ix m], zero n ++ loops [("r", m)]
+      [s!"long c = {tb}[r];", s!"if (c < {L nc}) o[r * {L nc} + c] = a0[r];"])
+  | .conv2dBackInput st pd =>
+    -- [g, w] ↦ dx[b, ch, y, x] = Σ g[b, f, i, j] w[f, ch, u, v] over i st + u = y + pd, j st + v = x + pd;
+    -- u and v run downwards so (f, i, j) come in the interpreter's order
+    let c := dm s 1
+    let o := dm sy 0
+    let kh := dm sy 2
+    let kw := dm sy 3
+    let oh := dm sx 2
+    let ow := dm sx 3
+    ([], each n (idxLines s ++ ["double acc = 0.0;"] ++
+      loops [("f", o)]
+        ([s!"for (long uu = {L kh} - 1; uu >= 0; uu--) {lb}",
+          s!"  long ry = i2 + {L pd} - uu;", s!"  if (ry < 0 || ry % {L st} != 0 || ry / {L st} >= {L oh}) continue;",
+          s!"  long ii = ry / {L st};",
+          s!"  for (long vv = {L kw} - 1; vv >= 0; vv--) {lb}",
+          s!"    long rx = i3 + {L pd} - vv;", s!"    if (rx < 0 || rx % {L st} != 0 || rx / {L st} >= {L ow}) continue;",
+          s!"    long jj = rx / {L st};",
+          s!"    acc += a0[((i0 * {L o} + f) * {L oh} + ii) * {L ow} + jj] * a1[((f * {L c} + i1) * {L kh} + uu) * {L kw} + vv];",
+          "  }", "}"]) ++
+      ["o[g] = acc;"]))
+  | .conv2dBackWeight st pd =>
+    -- [x, g] ↦ dw[f, ch, u, v] = Σ g[b, f, i, j] x[b, ch, i st + u - pd, j st + v - pd]
+    let nb := dm sx 0
+    let c := dm sx 1
+    let h := dm sx 2
+    let w := dm sx 3
+    let o := dm s 0
+    let oh := Tensor.convOut h (dm s 2) st pd
+    let ow := Tensor.convOut w (dm s 3) st pd
+    ([], each n (idxLines s ++ ["double acc = 0.0;"] ++
+      loops [("b", nb), ("ii", oh)]
+        ([s!"long r = ii * {L st} + i2;", s!"if (r < {L pd} || r >= {L (h + pd)}) continue;"] ++
+         loops [("jj", ow)]
+          [s!"long q = jj * {L st} + i3;", s!"if (q < {L pd} || q >= {L (w + pd)}) continue;",
+           s!"acc += a1[((b * {L o} + i0) * {L oh} + ii) * {L ow} + jj] * a0[((b * {L c} + i1) * {L h} + (r - {L pd})) * {L w} + (q - {L pd})];"]) ++
+      ["o[g] = acc;"]))
+  | .maxPoolBack k =>
+    -- [x, y, g]: each window's g added at its first maximum (`Tensor.maxPool2dGrad`)
+    let h := dm s 2
+    let w := dm s 3
+    let oh := if k == 0 then 0 else h / k
+    let ow := if k == 0 then 0 else w / k
+    let nq := dm s 0 * dm s 1 * oh * ow
+    ([], zero n ++ loops [("q", nq)]
+      ([s!"long wj = q % {L ow}, wi = (q / {L ow}) % {L oh}, bc = q / {L (ow * oh)};",
+        "double best = -INFINITY;", "long bp = 0;"] ++
+       loops [("t", k * k)]
+        [s!"long p = (bc * {L h} + wi * {L k} + t / {L k}) * {L w} + wj * {L k} + t % {L k};",
+         s!"if (best < a0[p]) {lb} best = a0[p]; bp = p; }"] ++
+       ["o[bp] += a2[q];"]))
+  | .avgPoolBack k =>
+    let h := dm s 2
+    let w := dm s 3
+    let oh := if k == 0 then 0 else h / k
+    let ow := if k == 0 then 0 else w / k
+    ([], each n (idxLines s ++
+      [s!"long bc = i0 * {L (dm s 1)} + i1, wi = i2 / {L k}, wj = i3 / {L k};",
+       s!"o[g] = (wi < {L oh} && wj < {L ow}) ? a0[(bc * {L oh} + wi) * {L ow} + wj] / {flit (k * k).toFloat} : 0.0;"]))
+
+/-- Whether node `nd` is data (a leaf or a constant) rather than a kernel. -/
+def isData (nd : Node) : Bool := match nd.op with
+  | .leaf => true
+  | .const => true
+  | _ => false
+
+/-- Whether node `i` gets a function: computed and not empty. -/
+def isKernel (tp : Tape) (i : Nat) : Bool :=
+  let nd := tp.nodes.getD i default
+  !isData nd && nd.shape.numel != 0
+
+/-- The function of node `i` as C text (empty for data and for empty nodes). -/
+def kernelText (tp : Tape) (i : Nat) : String :=
+  let nd := tp.nodes.getD i default
+  if !isKernel tp i then "" else
+  let shape := fun (k : Nat) => (tp.nodes.getD (nd.args.getD k 0) default).shape
+  let (globals, body) := kernelBody nd (shape 0) (shape 1) i
+  let ptrs := (List.range nd.args.length).map (fun k =>
+    s!"  const double *restrict a{k} = B[{nd.args.getD k 0}];")
+  let lines := globals ++ [s!"static void n{i}(void) {lb}", s!"  double *restrict o = B[{i}];"] ++ ptrs ++
+    body.map (fun l => "  " ++ l) ++ ["}", ""]
+  Mlir.joinA "\n" lines.toArray
+
+/-- What the host runs: the C source and the data (the leaves' and constants' values as
+little-endian `f64`s, in node order). -/
+structure Program where
+  src : String
+  data : Array UInt8
+
+/-- `x` appended as the 8 bytes of a little-endian `f64` (a chain of `let`s so every `push` is in
+place). -/
+def pushF64 (acc : Array UInt8) (x : Float) : Array UInt8 :=
+  let b := x.toBits
+  let lo := b % 4294967296
+  let hi := b / 4294967296
+  let a1 := acc.push (UInt8.ofNat (lo % 256))
+  let a2 := a1.push (UInt8.ofNat (lo / 256 % 256))
+  let a3 := a2.push (UInt8.ofNat (lo / 65536 % 256))
+  let a4 := a3.push (UInt8.ofNat (lo / 16777216))
+  let a5 := a4.push (UInt8.ofNat (hi % 256))
+  let a6 := a5.push (UInt8.ofNat (hi / 256 % 256))
+  let a7 := a6.push (UInt8.ofNat (hi / 65536 % 256))
+  a7.push (UInt8.ofNat (hi / 16777216))
+
+/-- The little-endian `f64` at byte `p`. -/
+def f64At (b : Array UInt8) (p : Nat) : Float :=
+  let g := fun (k : Nat) => (b.getD (p + k) 0).toNat
+  let lo := g 0 + 256 * (g 1 + 256 * (g 2 + 256 * g 3))
+  let hi := g 4 + 256 * (g 5 + 256 * (g 6 + 256 * g 7))
+  Float.ofBits (lo + 4294967296 * hi)
+
+/-- `long` literals of a table, or `{-1}` for an empty one (C has no empty arrays). -/
+def longs (xs : List Nat) : String :=
+  if xs.isEmpty then "-1L" else Mlir.joinA ", " (xs.map L).toArray
+
+/-- The program computing nodes `outs` of the tape. Every node up to the last output gets a buffer;
+leaves and constants are filled from the tape's values (zeros if it recorded none).
+
+`main(DATA, OUT, REPEAT)` reads the data file, runs the kernels in tape order `REPEAT` times, writes
+the outputs to `OUT` (little-endian `f64`s, one output after another) and prints
+`first_ms F avg_ms A nodes K` to stderr (A: the mean over runs 2..REPEAT, or F when REPEAT is 1). -/
+def emit (tp : Tape) (outs : List Nat) : Program :=
+  let last := outs.foldl Nat.max 0
+  let ids := List.range (last + 1)
+  let sizes := ids.map (fun i => (tp.nodes.getD i default).shape.numel)
+  let dataIds := ids.filter (fun i => isData (tp.nodes.getD i default))
+  let kernels := ids.filter (isKernel tp)
+  let header := [s!"#define NB {L (last + 1)}", s!"#define ND {L dataIds.length}", s!"#define NO {L outs.length}",
+    "static double *B[NB];",
+    s!"static const long SZ[NB] = {lb}" ++ longs sizes ++ "};",
+    s!"static const long DATA[] = {lb}" ++ longs dataIds ++ "};",
+    s!"static const long OUTS[] = {lb}" ++ longs outs ++ "};", ""]
+  let runAll := [s!"static void run_all(void) {lb}"] ++ kernels.map (fun i => s!"  n{i}();") ++ ["}", ""]
+  let mainText := s!"int main(int argc, char **argv) {lb}
+  if (argc < 3) {lb} fprintf(stderr, \"usage: PROG DATA OUT [REPEAT]\\n\"); return 2; }
+  int repeat = argc > 3 ? atoi(argv[3]) : 1;
+  if (repeat < 1) repeat = 1;
+  for (long i = 0; i < NB; i++) {lb}
+    B[i] = calloc(SZ[i] ? SZ[i] : 1, sizeof(double));
+    if (!B[i]) {lb} fprintf(stderr, \"out of memory\\n\"); return 1; }
+  }
+  FILE *f = fopen(argv[1], \"rb\");
+  if (!f) {lb} fprintf(stderr, \"cannot read %s\\n\", argv[1]); return 1; }
+  for (long k = 0; k < ND; k++) {lb}
+    long i = DATA[k];
+    if (fread(B[i], sizeof(double), (size_t)SZ[i], f) != (size_t)SZ[i]) {lb} fprintf(stderr, \"data file too short\\n\"); return 1; }
+  }
+  fclose(f);
+  double first = 0, total = 0;
+  for (int r = 0; r < repeat; r++) {lb}
+    double t = now_ms();
+    run_all();
+    double dt = now_ms() - t;
+    if (r == 0) first = dt; else total += dt;
+  }
+  double avg = repeat > 1 ? total / (repeat - 1) : first;
+  FILE *out = fopen(argv[2], \"wb\");
+  if (!out) {lb} fprintf(stderr, \"cannot write %s\\n\", argv[2]); return 1; }
+  for (long k = 0; k < NO; k++) {lb}
+    long i = OUTS[k];
+    if (fwrite(B[i], sizeof(double), (size_t)SZ[i], out) != (size_t)SZ[i]) {lb} fprintf(stderr, \"write failed\\n\"); return 1; }
+  }
+  fclose(out);
+  fprintf(stderr, \"first_ms %.3f avg_ms %.3f nodes %d\\n\", first, avg, {kernels.length});
+  return 0;
+}
+"
+  let src := Mlir.joinA "\n" (#[prelude] ++ header.toArray ++ (kernels.map (kernelText tp)).toArray ++ runAll.toArray ++ #[mainText])
+  let data := dataIds.foldl (fun (acc : Array UInt8) i =>
+    let v := tp.vals.getD i Array.empty
+    (List.range (sizes.getD i 0)).foldl (fun (a : Array UInt8) k => pushF64 a (v.getD k 0.0)) acc) Array.empty
+  ⟨src, data⟩
+
+def writeOrDie (path text : String) : IO Unit := do
+  match ← IO.FS.writeFile path text with
+  | .ok _ => pure ()
+  | .error e => die (toString e)
+
+/-- `'s'` for the shell. -/
+def sq (s : String) : String := "'" ++ s.replace "'" "'\\''" ++ "'"
+
+/-- Write `base.c` (when its text changed) and build `base.bin` from it with the system clang; reuses
+the binary when the source is unchanged. Returns `built` or `cached`. -/
+def build (base src : String) : IO String := do
+  let c := base ++ ".c"
+  let cn := base ++ ".c.new"
+  let exe := base ++ ".bin"
+  writeOrDie cn src
+  let cc := fun (opt : String) => s!"/usr/bin/clang {opt} -ffp-contract=off -w {sq c} -o {sq exe} -lm"
+  let script := s!"mkdir -p \"$(dirname {sq c})\"; if cmp -s {sq cn} {sq c} && [ -x {sq exe} ]; then rm -f {sq cn}; echo cached; else mv {sq cn} {sq c} && rm -f {sq exe} && ( " ++
+    cc "-O3 -march=native" ++ " 2>/dev/null || " ++ cc "-O2" ++ s!" || {lb} rm -f {sq c}; exit 1; } ) && echo built; fi"
+  let r ← runCmd "sh" ["-c", script]
+  return r.trim
+
+/-- Compute nodes `outs` of the tape in C, running the kernels `repeat` times; the values and a timing
+line (`cpu built|cached compile_ms … first_ms … avg_ms … nodes …`). `base` names the files written
+(`base.c`, `base.bin`, `base.data`, `base.out`). -/
+def runStats (tp : Tape) (outs : List Nat) (base : String) (repeat : Nat) : IO (List (Array Float) × String) := do
+  let p := emit tp outs
+  let t0 ← IO.monoNanosNow
+  let how ← build base p.src
+  let t1 ← IO.monoNanosNow
+  writeBytes (base ++ ".data") p.data
+  let exe := base ++ ".bin"
+  let args := [base ++ ".data", base ++ ".out", toString repeat]
+  let res ← IO.Process.output { cmd := exe, args := args, stdin := "", cwd := none }
+  let stats ← match res with
+    | .ok o =>
+      if o.exitCode != 0 then do
+        die s!"{exe}: {o.stderr}"
+        pure ""
+      else pure o.stderr.trim
+    | .error e => do
+      die s!"{exe}: {toString e}"
+      pure ""
+  let bytes ← readBytes (base ++ ".out")
+  let shape := fun (i : Nat) => (tp.nodes.getD i default).shape
+  let r := outs.foldl (fun (acc : List (Array Float) × Nat) i =>
+    let n := (shape i).numel
+    let off := acc.2
+    (acc.1 ++ [(Array.range n).map (fun k => f64At bytes (8 * (off + k)))], off + n)) ([], 0)
+  let cms := fmt ((t1 - t0).toFloat / 1000000.0) 1
+  return (r.1, s!"cpu {how} compile_ms {cms} {stats}")
+
+/-- Compute nodes `outs` of the tape in C (`f64`). -/
+def run (tp : Tape) (outs : List Nat) (base : String) : IO (List (Array Float)) := do
+  let (r, _) ← runStats tp outs base 1
+  return r
+
+/-- The largest difference between the C program's and the interpreter's values of the nodes `outs`,
+relative to `max 1 |interpreter|`. -/
+def maxDiff (tp : Tape) (outs : List Nat) (base : String) : IO Float := do
+  let rs ← run tp outs base
+  let ds := (outs.zip rs).map (fun (p : Nat × Array Float) =>
+    let ref := tp.vals.getD p.1 Array.empty
+    if ref.size != p.2.size then Float.inf else
+    (ref.zipWith p.2 (fun a b =>
+      let e := Float.abs (a - b) / Float.max 1.0 (Float.abs a)
+      if e.isNaN && !a.isNaN then Float.inf else e)).foldl Float.max 0.0)
+  return ds.foldl Float.max 0.0
+
+end Cpu
+
+end Leeai

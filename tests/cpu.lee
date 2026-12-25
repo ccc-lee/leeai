@@ -1,0 +1,144 @@
+-- The C/CPU backend computes every op as the interpreter does, in f64, as one generated C program per
+-- tape built with the system clang (no other toolchain).
+import Leeai.Cpu
+open Leeai
+open Leeai.V
+
+def rnd (s : Shape) (seed : Nat) : Tensor s := (Tensor.randn s 1.0 (Rng.seed seed)).1
+
+def base (name : String) : String := "build/cpu_" ++ name.replace " " "_"
+
+def check (name : String) (g : G (List Nat)) : IO Unit := do
+  let (outs, tp) := g.run
+  let d ← Cpu.maxDiff tp outs (base name)
+  IO.eprintln s!"{name}: max relative error {d}"
+  IO.println (if Float.lt d 1e-12 then s!"{name} ok" else s!"{name} FAIL {d}")
+
+def main : IO Unit := do
+  -- the backward pass as IR, compiled
+  check "backward unary" (do
+    let x ← leaf (rnd [3, 4] 12)
+    let p ← leaf (Tensor.ofList [3] [0.5, 1.0, 4.0])
+    let us ← [Unary.neg, .exp, .relu, .sigmoid, .tanh, .square, .gelu, .silu, .abs].mapM (fun u => unary u x)
+    let tot ← us.foldlM (fun acc u => add acc u) (← scale 0.0 x)
+    let l1 ← sum tot
+    let q ← div (← sqrt p) (← log (← addScalar 1.0 p))
+    let l2 ← sum (← mul q p)
+    let l ← add l1 l2
+    gradNodes l [x.id, p.id])
+  check "backward shapes" (do
+    let a ← leaf (rnd [2, 3] 13)
+    let b ← leaf (rnd [3, 4] 14)
+    let v ← leaf (rnd [4] 15)
+    let e ← leaf (rnd [5, 4] 16)
+    let m ← matmul a b
+    let mb ← addRow m v
+    let t ← transpose mb
+    let c3 ← reshape t [2, 2, 2] (by decide)
+    let p ← permute [2, 0, 1] c3
+    let s1 ← sumAxis 1 p
+    let mx ← maxAxis 0 mb
+    let sm ← softmax mb
+    let ls ← logSoftmax mb
+    let pk ← pick ls (Ix.ofList 2 [3, 1])
+    let g ← gatherRows e (Ix.ofList 3 [4, 0, 4])
+    let gs ← sumTo g [4]
+    let l ← add (← add (← add (← sum s1) (← sum mx)) (← add (← sum (← mul sm sm)) (← sum pk))) (← sum (← mul gs v))
+    gradNodes l [a.id, b.id, v.id, e.id])
+  check "backward conv" (do
+    let x ← leaf (rnd [2, 2, 6, 6] 17)
+    let w ← leaf (rnd [3, 2, 3, 3] 18)
+    let y1 ← conv2d 1 1 x w
+    let y2 ← conv2d 2 1 x w
+    let y0 ← conv2d 1 0 x w
+    let mp ← maxPool2d 2 (← relu y1)
+    let ap ← avgPool2d 3 y1
+    let l ← add (← add (← sum (← square mp)) (← sum (← square ap))) (← add (← sum (← square y2)) (← sum y0))
+    gradNodes l [x.id, w.id])
+  check "backward pools odd" (do
+    let x ← leaf (rnd [1, 2, 5, 7] 19)
+    let mp ← maxPool2d 2 x
+    let ap ← avgPool2d 3 x
+    let l ← add (← sum (← square mp)) (← sum (← mul ap ap))
+    let gs ← gradNodes l [x.id]
+    return [mp.id, ap.id] ++ gs)
+  -- matrix products through the 4 × 8 tiles and both remainders, forward and backward
+  check "matmul tiles" (do
+    let a ← leaf (rnd [9, 5] 20)
+    let b ← leaf (rnd [5, 19] 21)
+    let m ← matmul a b
+    let l ← sum (← square m)
+    let gs ← gradNodes l [a.id, b.id]
+    return m.id :: gs)
+  check "elementwise" (do
+    let x ← leaf (rnd [2, 3] 1)
+    let y ← const (Tensor.ofList [2, 3] [0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
+    let a ← add x y
+    let b ← sub a x
+    let c ← mul a b
+    let d ← div c y
+    let e ← scale 2.5 d
+    let f ← addScalar (-1.0) e
+    return [a.id, b.id, c.id, d.id, e.id, f.id])
+  check "unary" (do
+    let x ← leaf (rnd [3, 4] 2)
+    let p ← const (Tensor.ofList [3] [0.5, 1.0, 4.0])
+    let us ← [Unary.neg, .exp, .relu, .sigmoid, .tanh, .square, .gelu, .silu, .abs].mapM (fun u => unary u x)
+    let l ← log p
+    let r ← sqrt p
+    return us.map (·.id) ++ [l.id, r.id])
+  check "broadcast" (do
+    let v ← leaf (rnd [3] 3)
+    let c ← leaf (rnd [2, 1] 4)
+    let a ← broadcast v [2, 3]
+    let b ← broadcast c [2, 3]
+    let s ← sumTo a [3]
+    let t ← sumTo b [2, 1]
+    let u ← sum b
+    let m ← mean a
+    return [a.id, b.id, s.id, t.id, u.id, m.id])
+  check "linear algebra" (do
+    let a ← leaf (rnd [2, 3] 5)
+    let b ← leaf (rnd [3, 4] 6)
+    let m ← matmul a b
+    let t ← transpose m
+    let c ← leaf (rnd [2, 3, 4] 7)
+    let p ← permute [2, 0, 1] c
+    let r ← reshape c [4, 6] (by decide)
+    let f ← flatten m
+    let s0 ← sum f
+    let k ← reshape s0 [1] (by decide)
+    return [m.id, t.id, p.id, r.id, f.id, k.id])
+  check "reductions" (do
+    let c ← leaf (rnd [2, 3, 4] 8)
+    let a ← sumAxis 1 c
+    let b ← maxAxis 2 c
+    let s ← softmax c
+    let l ← logSoftmax c
+    return [a.id, b.id, s.id, l.id])
+  check "gather" (do
+    let e ← leaf (rnd [5, 3] 9)
+    let g ← gatherRows e (Ix.ofList 4 [4, 0, 2, 0])
+    let p ← pick g (Ix.ofList 4 [2, 1, 0, 2])
+    return [g.id, p.id])
+  check "conv" (do
+    let x ← leaf (rnd [2, 2, 6, 6] 10)
+    let w ← leaf (rnd [3, 2, 3, 3] 11)
+    let y0 ← conv2d 1 0 x w
+    let y1 ← conv2d 1 1 x w
+    let y2 ← conv2d 2 1 x w
+    let mp ← maxPool2d 2 y1
+    let ap ← avgPool2d 3 y1
+    return [y0.id, y1.id, y2.id, mp.id, ap.id])
+-- expect: backward unary ok
+-- expect: backward shapes ok
+-- expect: backward conv ok
+-- expect: backward pools odd ok
+-- expect: matmul tiles ok
+-- expect: elementwise ok
+-- expect: unary ok
+-- expect: broadcast ok
+-- expect: linear algebra ok
+-- expect: reductions ok
+-- expect: gather ok
+-- expect: conv ok

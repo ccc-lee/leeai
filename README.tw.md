@@ -25,7 +25,7 @@ def b : Tensor [3, 2] := a.transpose
 |---|---|---|
 | 核心 | `Tensor`、`NdArray`、`Linalg`、`Numerics`、`Rand` | 形狀在型別裡的張量；NumPy 風格的函數；`det`、`solve`、`inv`、LU、Cholesky、QR、`eigh`、SVD、`lstsq`、`pinv`；FFT、摺積、數值積分、`polyfit`、`interp`、CSR 稀疏矩陣；可重現的亂數 |
 | 自動微分 | `Ir`、`Autograd`、`Ops`、`Proofs` | 有參考語意的運算 IR、追蹤式反向模式、前向模式、反向傳播本身也是 IR；證明反向規則等於符號微分 |
-| 後端 | `Mlir`、`Metal` | 磁帶降到 linalg／tensor／arith／math，用 `mlir-runner` 執行；目標 `cpu`（f64）、`f32`、`mps`；或把整張磁帶變成自己產生的 Metal kernel 在 Apple GPU 上跑 |
+| 後端 | `Mlir`、`Metal`、`Cpu` | 磁帶降到 linalg／tensor／arith／math，用 `mlir-runner` 執行；目標 `cpu`（f64）、`f32`、`mps`；把整張磁帶變成自己產生的 Metal kernel 在 Apple GPU 上跑，或產生成一個 C 程式（與直譯器逐位元相同） |
 | nn | `Nn/` | 參數、`Linear`、`Conv2d`、LeNet、LayerNorm、BatchNorm、GroupNorm、ResNet、嵌入、多頭注意力、Transformer、SGD／Adam／AdamW 與學習率排程、編譯成 MLIR 的訓練、safetensors 與 PyTorch `.pt`、Llama 推論（SmolLM2）與 BPE 分詞器、DDPM |
 | rstat | `RStat/` | 照 R 的 API：敘述統計、`summary`、17 種分佈（d/p/q/r）、印得和 R 一樣的 `t.test` 等檢定、`aov`、`p.adjust`、`lm`、`prcomp` |
 | world | `World/` | 像 gym 的環境（CartPole-v1、FrozenLake-v1）、`make`、Q-learning、REINFORCE、PPO、gymnasium 橋接 |
@@ -57,6 +57,8 @@ def b : Tensor [3, 2] := a.transpose
 | `rstat_demo.lee` | R 風格的統計 | 輸出和 R 印的一樣 |
 | `plot_demo.lee` | 一頁六張 R 風格的圖，輸出 SVG 與互動 HTML | `build/plot_demo.svg`、`.html` |
 | `anim_pythagoras.lee` | 14 秒的畢氏定理動畫 | `build/anim_pythagoras.svg` 可在瀏覽器播放 |
+| `backends_train.lee` | 同一個 iris MLP 用直譯器、C 後端與 MLIR 各訓練 40 步 | C 與直譯器逐位元相同，MLIR 在 1e-9 內 |
+| `cpu_bench.lee` | 同一步 MLP 產生成 C 程式執行 | 與直譯器逐位元相同；每步 7.8 ms |
 | `metal_bench.lee` | 用自己產生的 Metal kernel 在 GPU 上跑一步 MLP 訓練（前向加反向），與 MLIR cpu／mps 比較 | 編譯加 20 步共 0.91 s，MLIR 要 5–7 s |
 | `ml_demo.lee` | iris：PCA、迴歸線、k-means、kNN 決策區域，用 plot 畫 | 數字與 scikit-learn 相同 |
 | `frozenlake.lee` | 打滑 FrozenLake 上的 Q-learning | 貪婪策略成功率 0.736（最佳約 0.74） |
