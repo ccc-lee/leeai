@@ -1,0 +1,26 @@
+-- leeai.sym: a calculus walk-through as sympy prints it, and the same results in LaTeX.
+-- expect: f = x**3 - 6*x**2 + 9*x + 1
+-- expect: f' = 3*x**2 - 12*x + 9, critical points [1, 3]
+-- expect: f'' = 6*x - 12
+-- expect: ∫ f dx = x**4/4 - 2*x**3 + 9*x**2/2 + x
+-- expect: expand (x + 2)^4 = x**4 + 8*x**3 + 24*x**2 + 32*x + 16
+-- expect: exp(x) sin(x) ≈ x**3/3 + x**2 + x
+-- expect: lim (exp(x) - 1)/x at 0 = 1
+-- expect: latex: 2 \cos{\left(x^{2} \right)} x
+import Leeai
+open Leeai.Sym
+open Leeai.Sym.Expr
+
+def x : Expr := .sym "x"
+
+def main : IO Unit := do
+  let f := pw x 3 - 6 * pw x 2 + 9 * x + 1
+  IO.println s!"f = {norm f}"
+  let df := diff f "x"
+  IO.println s!"f' = {df}, critical points {(solve df "x").map toString}"
+  IO.println s!"f'' = {diff df "x"}"
+  IO.println s!"∫ f dx = {(integrate f "x").getD 0}"
+  IO.println s!"expand (x + 2)^4 = {expand (pw (x + 2) 4)}"
+  IO.println s!"exp(x) sin(x) ≈ {series (exp x * sin x) "x" 0 5}"
+  IO.println s!"lim (exp(x) - 1)/x at 0 = {(limit ((exp x - 1) / x) "x" 0).getD 99}"
+  IO.println s!"latex: {latex (diff (sin (pw x 2)) "x")}"

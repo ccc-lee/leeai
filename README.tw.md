@@ -6,6 +6,7 @@
 編譯成一支程式的 MLIR 後端（CPU、f32，以及經 Metal Performance Shaders 用 Apple GPU），還有仿照 PyTorch、NumPy、R、
 scikit-learn、gym、scipy、networkx 與 sympy 的套件。
 
+- 版本 1.0：路線圖到 v0.33 全部完成；可用 Lee 1.4.16 與 2.0。
 - 路線圖：[doc/roadmap.md](doc/roadmap.md)
 - leeai 需要 Lee 提供的功能：[doc/lee-requests.md](doc/lee-requests.md)
 - 測試：`./test.sh`（用 `LEE` 指定 lee 執行檔；需要 Lee 1.4.4 以上，已用 1.4.14 測試）。每一步都有記憶體上限（`LEEAI_MEM_MB`，預設 3000）。
@@ -60,6 +61,7 @@ def b : Tensor [3, 2] := a.transpose
 | `backends_train.lee` | 同一個 iris MLP 用直譯器、C 後端與 MLIR 各訓練 40 步 | C 與直譯器逐位元相同，MLIR 在 1e-9 內 |
 | `cpu_bench.lee` | 同一步 MLP 產生成 C 程式執行 | 與直譯器逐位元相同；每步 7.8 ms |
 | `metal_bench.lee` | 用自己產生的 Metal kernel 在 GPU 上跑一步 MLP 訓練（前向加反向），與 MLIR cpu／mps 比較 | 編譯加 20 步共 0.91 s，MLIR 要 5–7 s |
+| `opt_demo.lee`、`graph_demo.lee`、`sym_demo.lee` | 線性規劃、背包問題、用自動微分的 Rosenbrock；道路網、PageRank、最大流；照 sympy 輸出的微積分 | 與 scipy、networkx、sympy 相同 |
 | `ml_demo.lee` | iris：PCA、迴歸線、k-means、kNN 決策區域，用 plot 畫 | 數字與 scikit-learn 相同 |
 | `frozenlake.lee` | 打滑 FrozenLake 上的 Q-learning | 貪婪策略成功率 0.736（最佳約 0.74） |
 | `cartpole.lee` | CartPole-v1 上的 REINFORCE 與 PPO，網路用 nn | PPO 解決（貪婪平均 ≥ 475），70 秒 |

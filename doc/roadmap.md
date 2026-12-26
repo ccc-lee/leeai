@@ -88,6 +88,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.31 | graph（使用者要求，像 networkx；`Graph/`）：`Graph`（有向／無向、加權、鄰接依插入順序）、產生器（complete、path、cycle、star、grid、G(n, p)）、BFS、DFS 前序、Dijkstra、Bellman-Ford（負環）、Floyd–Warshall、A*、Kruskal 最小生成樹、Kahn 拓撲排序、連通與強連通（Kosaraju）分量、Edmonds–Karp 最大流、PageRank、度數／接近／介數（Brandes）中心性、聚集係數；`tests/graph.lee` 的 18 項結果都與 networkx 3.7 相同；證明（`Graph/Proofs.lee`，沒有公理）：每條邊滿足 `d v ≤ d u + 1` 的距離證書使任何路徑長度不小於 `d`，`checkShortest` 把 BFS 的輸出變成經過檢查的證書，所以傳回的路徑是最短的 | ✅ |
 | v0.32 | sym（使用者要求，像 sympy；`Sym/`）：有理數 `Q`、運算式 `Expr`（和、積、有理次方、sin／cos／tan／exp／log）、自動化簡成標準形（合併同類項與同底數、特殊值、平方根提出平方因數），sympy 的 `str` 與 `latex` 輸出；`expand`、`diff`、`integrate`（多項式、有理次方、一次式的 1/x、exp、sin、cos、log，依線性拆開）、`subs`、`evalf`、`solve`（一次、二次，帶根號）、`linsolve`（有理係數線性方程組）、`series`（泰勒展開）、`limit`（代入與 l'Hôpital）；`tests/sym.lee` 的 27 項結果都經 sympy 1.14 解析並驗證相等 | ✅ |
 | v0.33 | anim（`sci/anim`，像 manim；`Anim/`）：場景由物件（文字、線段、箭頭、圓、矩形、多邊形、折線、點、函數圖形、座標軸）與時間軸組成，動畫有 fadeIn／fadeOut／create／write／shift／moveTo／scaleTo／rotateBy／indicate／transformTo（弧長重取樣的點集變形），可同時播放，有緩動函數；`sample` 取任一時刻的狀態，`renderFrameSvg` 輸出靜態幀，`renderSvg` 輸出單檔 SMIL 動畫 SVG，`writeFrames` 逐幀輸出（可交給 ffmpeg）；`tests/anim.lee` 移植原本的全部檢查，`examples/anim_pythagoras.lee` 是 14 秒的畢氏定理動畫 | ✅ |
+| v1.0 | 確定：v0.1–v0.33 全部完成；整體驗收都達成（LeNet、ResNet、Transformer、字元級 GPT、DDPM 收斂；SmolLM2-135M 與 transformers 輸出相同 token；`examples/backends_train.lee` 同一個 MLP 在直譯器、C 後端（逐位元相同）與 MLIR（1e-9）上訓練出相同結果；rstat、ml、world、opt、graph、sym 與 R／scikit-learn／gymnasium／scipy／networkx／sympy 相同；每個子套件都有測試與範例，opt、graph、sym 補上 `opt_demo`、`graph_demo`、`sym_demo`）；`lee.toml` 版本 1.0.0；以 Lee 1.4.16 跑完整測試，整個函式庫（含 `Cpu`、`Metal`）也通過 Lee 2.0.0 的 `lee check`，證明不必改（2.0 的 `rw` 改變沒有影響） | ✅ |
 
 **驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；SmolLM2-135M 推論與
 參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；rstat、ml、world 的結果
@@ -97,6 +98,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 
 | 日期 | 決定 |
 |---|---|
+| 2026-12-26 | v1.0 確定（目標「一版接一版直到 v0.x 全部完成，然後進 v1.0」）：v0.7 C 後端與 v0.29 GPU 不再等 Lee 的 FFI 或安裝 IREE，改為產生 C／MSL 原始碼、以系統 clang 與 Metal 編譯、經檔案交換資料；同時支援 Lee 1.4.x 與 2.0 |
 | 2026-12-25 | leeai 成立，接手 Lee roadmap1.x 原 v1.10、v1.11 與 M13 的 AI 工作；Lee 的 `Std.Tensor`、`Std.TensorAD`、`Std.AD`、`Std.Nn` 留在 Lee 當範例 |
 | 2026-12-25 | 張量用 `Array Float` 連續儲存、形狀只在型別（不在執行時期另存）；元素個數的不變量由建構函數維持（`Tensor.mk` 只在本模組使用） |
 | 2026-12-25 | MLIR 後端提前到 v0.9–v0.10（使用者要求「記得要支援 MLIR」）：本機已有 MLIR，不必安裝；它同時解決純 Lee 計算太慢的問題，C 核心（v0.7）改為等 Lee 的 FFI 需求 |

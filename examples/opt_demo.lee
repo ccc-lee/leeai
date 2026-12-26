@@ -1,0 +1,40 @@
+-- leeai.opt: a production-planning LP, a knapsack MILP (both as scipy's linprog/milp give them), Rosenbrock
+-- minimized by Adam with gradients from leeai's autograd, and Rastrigin by simulated annealing.
+-- expect: LP plan: tables, chairs = [30.000, 40.000], profit 410.0
+-- expect: knapsack: take [1, 1, 0, 0, 1], value 27.0
+-- expect: Rosenbrock by Adam with autograd gradients: [1.000, 1.000]
+-- expect: Rastrigin by annealing: best value below 1: true
+import Leeai
+open Leeai
+open Leeai.Opt
+
+def r3 (xs : Array Float) : List String := xs.toList.map (fun x => fmt x 3)
+def row (c : List Float) (rel : Rel) (b : Float) : Row := ⟨c.toArray, rel, b⟩
+
+-- tables (profit 7) and chairs (profit 5): wood 4t + 3c ≤ 240, labour 2t + c ≤ 100, at most 70 chairs
+def plan : LpResult := (Lp.mk #[7.0, 5.0] #[row [4.0, 3.0] .le 240.0, row [2.0, 1.0] .le 100.0, row [0.0, 1.0] .le 70.0]).solve
+
+def knap : MilpResult :=
+  Milp.solve ⟨Lp.mk #[10.0, 13.0, 7.0, 8.0, 4.0] (#[row [5.0, 6.0, 4.0, 5.0, 2.0] .le 13.0] ++
+    (List.range 5).toArray.map (fun j => unitRow 5 j .le 1.0)), [0, 1, 2, 3, 4]⟩ 500
+
+def rosen {n : Nat} (v : V [n]) : G (V []) := do
+  let e0 ← V.const (Tensor.ofFn [n] (fun i => if i == 0 then 1.0 else 0.0))
+  let e1 ← V.const (Tensor.ofFn [n] (fun i => if i == 1 then 1.0 else 0.0))
+  let a ← V.sum (← V.mul v e0)
+  let b ← V.sum (← V.mul v e1)
+  let t1 ← V.square (← V.addScalar (-1.0) a)
+  let t2 ← V.scale 100.0 (← V.square (← V.sub b (← V.square a)))
+  V.sum (← V.add t1 t2)
+def rosenF (x : Array Float) : Float := (1.0 - x.getD 0 0.0) ^ 2 + 100.0 * (x.getD 1 0.0 - x.getD 0 0.0 ^ 2) ^ 2
+
+def rastrigin (x : Array Float) : Float :=
+  x.foldl (fun s v => s + v * v - 10.0 * Float.cos (2.0 * Float.pi * v) + 10.0) 0.0
+
+def main : IO Unit := do
+  IO.println s!"LP plan: tables, chairs = {r3 plan.x}, profit {fmt plan.value 1}"
+  IO.println s!"knapsack: take {knap.x.toList.map (fun v => (Float.round v).toNat)}, value {fmt knap.value 1}"
+  let r := adam rosenF (gradAD (n := 2) rosen) #[-1.2, 1.0] { lr := 0.02, maxIters := 6000 }
+  IO.println s!"Rosenbrock by Adam with autograd gradients: {r3 r.x}"
+  let (a, _) := anneal rastrigin #[3.0, -2.5] { maxSteps := 4000, step := 0.3 } (Rng.seed 1)
+  IO.println s!"Rastrigin by annealing: best value below 1: {decide (a.bestValue < 1.0)}"

@@ -6,6 +6,7 @@ AI written in [Lee](https://github.com/ccc-lee/lee): float tensors whose shapes 
 IR with automatic differentiation, an MLIR backend that compiles whole training runs (CPU, f32, and the Apple GPU
 through Metal Performance Shaders), and packages in the spirit of PyTorch, NumPy, R, scikit-learn, gym, scipy, networkx and sympy.
 
+- Version 1.0: every roadmap item through v0.33 is done; works with Lee 1.4.16 and 2.0.
 - Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md)
 - What leeai needs from Lee: [doc/lee-requests.md](doc/lee-requests.md)
 - Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer; tested with 1.4.14). Every step runs under a memory cap
@@ -62,6 +63,7 @@ and checks them all). MNIST needs `scripts/get-mnist.sh`, CIFAR-10 `scripts/get-
 | `backends_train.lee` | an iris MLP trained 40 steps by the interpreter, the C backend and MLIR | C equal to the interpreter bit for bit, MLIR within 1e-9 |
 | `cpu_bench.lee` | the same MLP step as one generated C program | equal to the interpreter bit for bit; 7.8 ms per step |
 | `metal_bench.lee` | one MLP training step (forward + backward) on the GPU with generated Metal kernels, against MLIR cpu/mps | 0.91 s for compile + 20 steps vs 5–7 s through MLIR |
+| `opt_demo.lee`, `graph_demo.lee`, `sym_demo.lee` | an LP, a knapsack, Rosenbrock with autograd; a road network, PageRank, max flow; calculus as sympy prints it | same as scipy, networkx, sympy |
 | `ml_demo.lee` | iris: PCA, a regression line, k-means, kNN decision regions, drawn with plot | same numbers as scikit-learn |
 | `frozenlake.lee` | Q-learning on the slippery FrozenLake | greedy success 0.736 (optimum ≈ 0.74) |
 | `cartpole.lee` | REINFORCE and PPO on CartPole-v1 with nn networks | PPO solves it (greedy mean ≥ 475), 70 s |

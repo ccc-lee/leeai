@@ -65,6 +65,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
   natively by `test.sh` and must print their `-- expect:` lines (the spiral example takes ~30 s native, far
   longer on the debug VM). Print floats rounded (`Leeai.fmt`) so outputs are stable.
+- v1.0 (2026-12-26): everything through v0.33 is done. The library also checks under Lee 2.0 (`LEE=…/lee`); keep it
+  working on both 1.4.x and 2.0 (2.0's `rw` no longer closes goals by unfolding: add `; try rfl` if one fails).
 - Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH: the released Lee 1.4.14 (tested), installed with
   `cargo install lee` (crates.io); `LEE=…/lee/target/debug/lee` tries the
   newest unreleased Lee, whose debug VM is much slower). Keep test sizes tiny; use `lee build` for anything heavy.
