@@ -6,7 +6,7 @@
 編譯成一支程式的 MLIR 後端（CPU、f32，以及經 Metal Performance Shaders 用 Apple GPU），還有仿照 PyTorch、NumPy、R、
 scikit-learn、gym、scipy、networkx 與 sympy 的套件。
 
-- 版本 1.0：路線圖到 v0.33 全部完成；可用 Lee 1.4.16 與 2.0。
+- 版本 1.0：路線圖到 v0.33 全部完成；可用 Lee 1.4.16、2.0 與 2.1。
 - 路線圖：[doc/roadmap.md](doc/roadmap.md)
 - leeai 需要 Lee 提供的功能：[doc/lee-requests.md](doc/lee-requests.md)
 - 測試：`./test.sh`（用 `LEE` 指定 lee 執行檔；需要 Lee 1.4.4 以上，已用 1.4.14 測試）。每一步都有記憶體上限（`LEEAI_MEM_MB`，預設 3000）。

@@ -6,7 +6,7 @@ AI written in [Lee](https://github.com/ccc-lee/lee): float tensors whose shapes 
 IR with automatic differentiation, an MLIR backend that compiles whole training runs (CPU, f32, and the Apple GPU
 through Metal Performance Shaders), and packages in the spirit of PyTorch, NumPy, R, scikit-learn, gym, scipy, networkx and sympy.
 
-- Version 1.0: every roadmap item through v0.33 is done; works with Lee 1.4.16 and 2.0.
+- Version 1.0: every roadmap item through v0.33 is done; works with Lee 1.4.16, 2.0 and 2.1.
 - Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md)
 - What leeai needs from Lee: [doc/lee-requests.md](doc/lee-requests.md)
 - Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer; tested with 1.4.14). Every step runs under a memory cap
