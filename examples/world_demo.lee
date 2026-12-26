@@ -1,0 +1,83 @@
+-- Text traces of the world environments (leanai's ai/world examples/Demo.lean):
+-- leeai: expect-subset
+--   FrozenLake: the map, a winning route (→ → ↓ ↓ ↓ →), a losing one (→ ↓) and the three directions of a
+--   slippery step; CartPole: always pushing right (falls soon) and the balancing controller (500 steps);
+--   gym-style handles (`makeHandle name mode seed`): ansi text frames, a human JSON frame, and the errors for an
+--   unknown render mode or environment.
+-- Run: lee build -o build/world_demo examples/world_demo.lee && ./build/world_demo
+import Leeai
+open Leeai
+open Leeai.World
+
+def arrowName (a : Nat) : String := #["left", "down", "right", "up"].getD a "?"
+
+/-- FrozenLake (deterministic) along the actions `as`, printing the map after each step. -/
+def lakeTrace (m : FrozenLake.Map) (s : Nat) : List Nat → IO Unit
+  | [] => pure ()
+  | a :: as => do
+    let (o, _) := FrozenLake.step m false s a (Rng.seed 0)
+    IO.println s!"{arrowName a} → reward {fmt o.reward 1}, done {o.done}"
+    IO.println (FrozenLake.render m o.state)
+    if !o.done then lakeTrace m o.state as
+
+/-- CartPole from the zero state under `act`, drawing the first `shown` steps; the steps it lasted. -/
+def cartTrace (act : CartPole.State → Nat) (shown : Nat) : Nat → Nat → CartPole.State → IO Nat
+  | 0, t, _ => pure t
+  | k + 1, t, s => do
+    let s := CartPole.step s (act s)
+    if t < shown then IO.println (CartPole.render s 41)
+    if CartPole.terminated s then return t + 1
+    cartTrace act shown k (t + 1) s
+
+def handleDemo : IO Unit := do
+  match ← makeHandle "CartPole-v1" "ansi" 7 with
+  | .error e => IO.println e
+  | .ok h =>
+    let _ ← h.reset
+    for _ in List.range 2 do
+      let r ← h.step 1
+      IO.println (← h.render)
+      IO.println s!"reward = {fmt r.reward 1}"
+  match ← makeHandle "FrozenLake-v1-nonslip" "ansi" 3 with
+  | .error e => IO.println e
+  | .ok h =>
+    let _ ← h.reset
+    let _ ← h.step 2
+    IO.println (← h.render)
+  match ← makeHandle "CartPole-v1" "human" 0 with
+  | .error e => IO.println e
+  | .ok h =>
+    let _ ← h.reset
+    let _ ← h.step 1
+    let f ← h.render
+    IO.println s!"human frame starts: {(f.take 22)}"
+  match ← makeHandle "CartPole-v1" "canvas" 0 with
+  | .error e => IO.println s!"error (as expected): {e}"
+  | .ok _ => IO.println "no error?"
+  match ← makeHandle "LunarLander-v2" "ansi" 0 with
+  | .error e => IO.println s!"error (as expected): {e}"
+  | .ok _ => IO.println "no error?"
+
+def main : IO Unit := do
+  let m := FrozenLake.Map.default4
+  IO.println "FrozenLake 4×4 (@ = agent):"
+  IO.println (FrozenLake.render m 0)
+  IO.println "\na winning route:"
+  lakeTrace m 0 [2, 2, 1, 1, 1, 2]
+  IO.println "\na losing route:"
+  lakeTrace m 0 [2, 1]
+  IO.println "\nslippery: 'down' goes left, down or right (each with probability 1/3):"
+  IO.println s!"from 0, 'down' with slip -1/0/+1 reaches {[0, 1, 2].map (fun k => m.move 0 ((1 + 3 + k) % 4))}"
+  IO.println "\nCartPole, always pushing right:"
+  let zero : CartPole.State := ⟨0.0, 0.0, 0.0, 0.0⟩
+  let t ← cartTrace (fun _ => 1) 6 500 0 zero
+  IO.println s!"the episode ends after {t} steps"
+  IO.println "\nCartPole, the balancing controller:"
+  let t ← cartTrace CartPole.balance 4 500 0 zero
+  IO.println s!"it lasts {t} steps"
+  IO.println "\ngym-style handles:"
+  handleDemo
+-- expect: the episode ends after 9 steps
+-- expect: it lasts 500 steps
+-- expect: error (as expected): unknown render mode 'canvas' (ansi, human, none)
+-- expect: error (as expected): unknown environment 'LunarLander-v2' (CartPole-v1, FrozenLake-v1, FrozenLake-v1-nonslip, FrozenLake8x8-v1)

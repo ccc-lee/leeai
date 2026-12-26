@@ -1,0 +1,264 @@
+/-! Rendering environments for people, shared by the viewers (`examples/world_cartpole.lee`,
+`examples/world_frozenlake.lee`), as gym's `render_mode`:
+
+- `"ansi"`: `runEpisodes` redraws the text frame in the terminal (ANSI clear-screen codes).
+- `"human"`: `serveAnimation` serves a one-panel page at `http://127.0.0.1:<port>/` and sends the JSON state
+  frames of `Handle.render` over a WebSocket (`Std.WebSocket`) to its canvas; the buttons send `restart`,
+  `pause`, `slow`, `fast`; each connection gets its own environment; the page reconnects when the
+  connection drops. The browser is opened with `open` (macOS) or `xdg-open`.
+- `"none"`: no drawing, one summary line per episode.
+
+The server runs each connection as a `Std.Thread` fiber, so waiting between frames yields
+(`Thread.waitUntil`) instead of blocking the other connections. -/
+import Std.WebSocket
+import Leeai.World.Env
+import Leeai.World.Cli
+
+namespace Leeai.World
+
+/-! ## The page -/
+
+/-- The page: a canvas, a status line and the buttons; `onFrame` (in `drawJs`) draws one JSON frame. -/
+def pageHtml (heading : String) (w h : Nat) (buttons drawJs : String) : String :=
+  "<!doctype html>
+<html><head><meta charset='utf-8'><title>" ++ heading ++ "</title>
+<style>
+ body{font-family:sans-serif;background:#0f141a;color:#e8e8e8;text-align:center;margin:0;padding:16px}
+ h1{font-size:1.3em;margin:10px 0}
+ .panel{display:inline-block;margin:10px;background:#171e29;border-radius:10px;padding:10px 18px}
+ canvas{background:#10151f;border-radius:8px;display:block;margin:0 auto}
+ .stat{min-height:1.5em;color:#9fe8b0;font-size:0.95em;margin:6px}
+ button{padding:4px 12px;margin:2px;background:#2a3550;color:#eee;border:0;border-radius:4px;cursor:pointer}
+ button:hover{background:#3a4a70}
+</style></head><body>
+<h1>" ++ heading ++ "</h1>
+<div class='panel'>
+ <canvas id='c' width='" ++ toString w ++ "' height='" ++ toString h ++ "'></canvas>
+ <div class='stat' id='stat'>connecting…</div>
+ " ++ buttons ++ "
+</div>
+<script>
+const ws = new WebSocket('ws://' + location.host + '/ws');
+ws.onmessage = e => { try { onFrame(JSON.parse(e.data)); } catch (err) {} };
+ws.onclose = () => { setTimeout(() => location.reload(), 1000); };
+function ctl(cmd) { if (ws.readyState === 1) ws.send(JSON.stringify({cmd: cmd})); }
+" ++ drawJs ++ "
+</script></body></html>
+"
+
+def commonButtons : String :=
+  "<button onclick=\"ctl('restart')\">restart</button>
+ <button onclick=\"ctl('pause')\">pause / resume</button>
+ <button onclick=\"ctl('slow')\">slow</button>
+ <button onclick=\"ctl('fast')\">fast</button>"
+
+/-- CartPole: the track, the cart and the pole. -/
+def cartDrawJs : String :=
+  "const cc = document.getElementById('c').getContext('2d');
+const onFrame = f => {
+  cc.clearRect(0, 0, cc.canvas.width, cc.canvas.height);
+  const ground = cc.canvas.height - 50, px = cc.canvas.width / 2 + f.x * 90;
+  cc.strokeStyle = '#556'; cc.lineWidth = 2;
+  cc.beginPath(); cc.moveTo(20, ground + 24); cc.lineTo(cc.canvas.width - 20, ground + 24); cc.stroke();
+  cc.fillStyle = '#2563eb';
+  cc.fillRect(px - 26, ground, 52, 24);
+  const tipX = px + 70 * Math.sin(f.theta), tipY = ground - 70 * Math.cos(f.theta);
+  cc.strokeStyle = '#e8e8e8'; cc.lineWidth = 6; cc.lineCap = 'round';
+  cc.beginPath(); cc.moveTo(px, ground); cc.lineTo(tipX, tipY); cc.stroke();
+  cc.fillStyle = '#ffd23f';
+  cc.beginPath(); cc.arc(px, ground, 6, 0, 2 * Math.PI); cc.fill();
+  document.getElementById('stat').textContent =
+    'steps ' + f.steps + '   x = ' + f.x.toFixed(3) + '   θ = ' +
+    (f.theta * 180 / Math.PI).toFixed(1) + '°' + (f.outcome ? '   → ' + f.outcome : '');
+};"
+
+/-- FrozenLake: the grid (S F H G) and the agent `P`. -/
+def lakeDrawJs : String :=
+  "const lc = document.getElementById('c').getContext('2d');
+const tileColor = ['#2563eb', '#a8d3f0', '#7f1d1d', '#22c55e'];
+const onFrame = f => {
+  const g = f.grid, rows = g.length, cols = g[0].length;
+  const cw = lc.canvas.width / cols, ch = lc.canvas.height / rows;
+  lc.clearRect(0, 0, lc.canvas.width, lc.canvas.height);
+  for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+    lc.fillStyle = tileColor[g[i][j]];
+    lc.fillRect(j * cw + 2, i * ch + 2, cw - 4, ch - 4);
+    lc.fillStyle = '#0f141a'; lc.font = '18px sans-serif';
+    lc.fillText(['S','F','H','G'][g[i][j]], j * cw + cw / 2 - 5, i * ch + ch / 2 + 6);
+  }
+  lc.fillStyle = '#ffd23f';
+  lc.beginPath(); lc.arc(f.col * cw + cw / 2, f.row * ch + ch / 2, cw / 3.2, 0, 2 * Math.PI); lc.fill();
+  lc.fillStyle = '#0f141a'; lc.font = 'bold 16px sans-serif';
+  lc.fillText('P', f.col * cw + cw / 2 - 6, f.row * ch + ch / 2 + 6);
+  document.getElementById('stat').textContent =
+    'steps ' + f.steps + '   return ' + f.reward + (f.outcome ? '   → ' + f.outcome : '');
+};"
+
+/-! ## Commands and the animation loop -/
+
+/-- The viewer's controls: paused, a restart asked for, the frame delay (0: the environment's). -/
+structure Ctl where
+  paused : Bool
+  restart : Bool
+  delayMs : Nat
+
+def Ctl.init : Ctl := ⟨false, false, 0⟩
+
+/-- The command in a message `{"cmd": "…"}` (a plain word is accepted too). -/
+def cmdOf (s : String) : String :=
+  match s.splitOn "\"cmd\"" with
+  | [_, rest] =>
+    match rest.splitOn "\"" with
+    | _ :: c :: _ => c
+    | _ => ""
+  | _ => s.trim
+
+/-- The controls after a command (unknown commands change nothing). -/
+def Ctl.apply (c : Ctl) (cmd : String) : Ctl :=
+  if cmd == "restart" then { c with restart := true }
+  else if cmd == "pause" then { c with paused := !c.paused }
+  else if cmd == "slow" then { c with delayMs := 150 }
+  else if cmd == "fast" then { c with delayMs := 10 }
+  else c
+
+/-- Reads the commands waiting on the connection; `false` once it is closed. -/
+def drainCmds (c : WebSocket.Conn) (ctl : IO.Ref Ctl) : Nat → IO Bool
+  | 0 => pure true
+  | k + 1 => do
+    if !(← c.readable) then return true
+    match ← c.recv with
+    | some (.text s) =>
+      ctl.modify (fun x => x.apply (cmdOf s))
+      drainCmds c ctl k
+    | some (.binary _) => drainCmds c ctl k
+    | _ => return false
+
+/-- Waits `ms` milliseconds, letting the other fibers run. -/
+def pause (ms : Nat) : Thread.Co Unit := do
+  let until := (← Thread.io IO.monoMsNow) + ms
+  Thread.waitUntil (do return (← IO.monoMsNow) ≥ until)
+
+/-- One frame of the animation: reads commands, steps under the handle's policy, sends the frame.
+`false` when the connection is closed. -/
+def frame (c : WebSocket.Conn) (h : Handle) (ctl : IO.Ref Ctl) : IO (Bool × Nat) := do
+  if !(← drainCmds c ctl 16) then return (false, 0)
+  let x ← ctl.get
+  if x.restart then
+    ctl.set { x with restart := false }
+    let _ ← h.reset
+    c.sendText (← h.render)
+    return (true, 300)
+  if x.paused then return (true, 120)
+  let d := if x.delayMs == 0 then h.env.delayMs else x.delayMs
+  if !(← h.outcome).isEmpty then
+    -- the episode ended: the last frame stayed on screen for a while; start the next one
+    let _ ← h.reset
+    c.sendText (← h.render)
+    return (true, d)
+  let _ ← h.step (← h.policy)
+  c.sendText (← h.render)
+  let ended := !(← h.outcome).isEmpty
+  return (true, if ended then 1500 else d)
+
+/-- The animation of one connection, at most `fuel` frames. -/
+def animate (c : WebSocket.Conn) (h : Handle) (ctl : IO.Ref Ctl) : Nat → Thread.Co Unit
+  | 0 => pure ()
+  | k + 1 => do
+    let (alive, wait) ← Thread.io (frame c h ctl)
+    if alive then
+      pause wait
+      animate c h ctl k
+
+/-- The WebSocket endpoint: a fresh environment (render mode `human`) per connection. -/
+def wsGame (name : String) (seed : Nat) (_ : Http.Request) (c : WebSocket.Conn) : Thread.Co Unit := do
+  match ← Thread.io (makeHandle name "human" seed) with
+  | .error e => Thread.io (c.sendText ("{\"error\":" ++ jsonStr e ++ "}"))
+  | .ok h =>
+    let ctl ← Thread.io (IO.mkRef Ctl.init)
+    Thread.io (do
+      let _ ← h.reset
+      c.sendText (← h.render))
+    animate c h ctl 100000000
+
+/-- Opens `url` in the browser (`open` on macOS, else `xdg-open`); failures are ignored. -/
+def openBrowser (url : String) : IO Unit := do
+  let r ← IO.Process.output { cmd := "sh", args := ["-c", "(open '" ++ url ++ "' || xdg-open '" ++ url ++ "') >/dev/null 2>&1 &"] }
+  let _ := r
+  pure ()
+
+/-- The page for an environment (CartPole or FrozenLake): heading, canvas size and drawing code. -/
+def pageFor (name : String) : String :=
+  if name.startsWith "FrozenLake" then
+    let big := name == "FrozenLake8x8-v1"
+    pageHtml (name ++ " (render_mode = human)") (if big then 480 else 320) (if big then 480 else 320) commonButtons lakeDrawJs
+  else pageHtml (name ++ " (render_mode = human)") 480 240 commonButtons cartDrawJs
+
+/-- `render_mode = "human"`: serves the animation of `name` on `port` (`count` connections, `none`: until
+stopped), opening the browser unless `openIt` is false. -/
+def serveAnimation (name : String) (port seed : Nat) (count : Option Nat) (openIt : Bool) : IO Unit := do
+  let page := pageFor name
+  let http := fun (_ : Http.Request) => (pure (Http.Response.html 200 page) : IO Http.Response)
+  let url := "http://127.0.0.1:" ++ toString port ++ "/"
+  IO.println (name ++ " animation (render_mode = human): " ++ url ++ "  (Ctrl-C to stop)")
+  if openIt then openBrowser url
+  WebSocket.serve "127.0.0.1" port http (wsGame name seed) count
+
+/-! ## Text modes (`ansi`, `none`) -/
+
+/-- One episode in text mode: `ansi` redraws every frame (clear screen, cursor home), `none` draws
+nothing. The number of steps, the return and the outcome. -/
+def textEpisode (h : Handle) (delay : Nat) : Nat → Nat → Float → IO (Nat × Float × String)
+  | 0, steps, total => pure (steps, total, "out of steps")
+  | k + 1, steps, total => do
+    let r ← h.step (← h.policy)
+    if h.mode == .ansi then
+      IO.print "\x1b[2J\x1b[1;1H"
+      IO.println (← h.render)
+      IO.sleep delay
+    let oc ← h.outcome
+    if oc.isEmpty then textEpisode h delay k (steps + 1) (total + r.reward)
+    else return (steps + 1, total + r.reward, oc)
+
+/-- `episodes` episodes in text mode, with a summary line each. -/
+def runEpisodes (h : Handle) (episodes : Nat) : IO Unit := do
+  for e in List.range episodes do
+    let _ ← h.reset
+    if h.mode == .ansi then
+      IO.print "\x1b[2J\x1b[1;1H"
+      IO.println (← h.render)
+      IO.sleep h.env.delayMs
+    let (steps, total, oc) ← textEpisode h (Nat.max h.env.delayMs 50) (h.env.maxSteps + 1) 0 0.0
+    IO.println s!"episode {e + 1}: {steps} steps, return {fmt total 1}, {oc}"
+    if h.mode == .ansi then IO.sleep 1200
+
+/-! ## The viewers' command line -/
+
+/-- The viewer program `prog` for the environment `name` (default port `port`):
+`--mode ansi|human|none`, `--episodes`, `--port`, `--seed`, `--no-browser`, `--connections`. -/
+def viewerProg (prog name : String) (port : Nat) : Cli.Prog :=
+  ⟨prog, name ++ " animated under its default policy, as text (ansi), in the browser (human) or not drawn (none).",
+   [Args.optionLong "mode" "MODE" "ansi: text animation in the terminal (default); human: browser animation; none: summaries only",
+    Args.optionLong "episodes" "N" "episodes (ansi, none; default 3)",
+    Args.optionLong "port" "P" ("port of the browser animation (human; default " ++ toString port ++ ")"),
+    Args.optionLong "seed" "S" "random seed (default 0)",
+    Args.flagLong "no-browser" "do not open the browser (human)",
+    Args.optionLong "connections" "N" "stop after N connections (human; default: run until stopped)"]⟩
+
+/-- The viewers' `main`. -/
+def viewerMain (prog name : String) (dfltPort : Nat) : IO Unit := do
+  let p := viewerProg prog name dfltPort
+  let r ← p.parse
+  let mode ← Cli.choiceOpt p r "mode" ["ansi", "human", "none"] "ansi"
+  let episodes ← Cli.natOpt p r "episodes" 3
+  let port ← Cli.natOpt p r "port" dfltPort
+  let seed ← Cli.natOpt p r "seed" 0
+  let conns : Option Nat ← match r.get? "connections" with
+    | some _ => do return some (← Cli.natOpt p r "connections" 1)
+    | Option.none => pure Option.none
+  if mode == "human" then serveAnimation name port seed conns (!(r.flag "no-browser"))
+  else
+    match ← makeHandle name mode seed with
+    | .error e => p.fail e
+    | .ok h => runEpisodes h episodes
+
+end Leeai.World

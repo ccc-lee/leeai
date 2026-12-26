@@ -215,15 +215,13 @@ def addRow {m n : Nat} (t : Tensor [m, n]) (r : Tensor [n]) : Tensor [m, n] :=
 /-! ## Linear algebra -/
 
 /-- `[m, k] × [k, n] → [m, n]`. -/
-def matmul {m k n : Nat} (a : Tensor [m, k]) (b : Tensor [k, n]) : Tensor [m, n] := Id.run do
-  let mut c : Array Float := Array.mkArray (m * n) 0.0
-  for i in List.range m do
-    for p in List.range k do
-      let x := a.data.get! (i * k + p)
-      for j in List.range n do
-        let q := i * n + j
-        c := c.set! q (c.get! q + x * b.data.get! (p * n + j))
-  return ⟨c⟩
+/-- `Σ_p a[ai + p] · b[p·n + bj]` over `k` terms, in order from 0.0 (matmul's summation order). -/
+def dotStride (a b : Array Float) (ai bj n : Nat) (acc : Float) : Nat → Nat → Float
+  | 0, _ => acc
+  | r + 1, p => dotStride a b ai bj n (acc + a.get! (ai + p) * b.get! (p * n + bj)) r (p + 1)
+
+def matmul {m k n : Nat} (a : Tensor [m, k]) (b : Tensor [k, n]) : Tensor [m, n] :=
+  ⟨(Array.range (m * n)).map (fun q => dotStride a.data b.data ((q / n) * k) (q % n) n 0.0 k 0)⟩
 
 /-- Batched matrix product. -/
 def bmm {bs m k n : Nat} (a : Tensor [bs, m, k]) (b : Tensor [bs, k, n]) : Tensor [bs, m, n] :=

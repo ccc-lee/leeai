@@ -29,7 +29,7 @@ def b : Tensor [3, 2] := a.transpose
 | 後端 | `Mlir`、`Metal`、`Cpu` | 磁帶降到 linalg／tensor／arith／math，用 `mlir-runner` 執行；目標 `cpu`（f64）、`f32`、`mps`；把整張磁帶變成自己產生的 Metal kernel 在 Apple GPU 上跑，或產生成一個 C 程式（與直譯器逐位元相同） |
 | nn | `Nn/` | 參數、`Linear`、`Conv2d`、LeNet、LayerNorm、BatchNorm、GroupNorm、ResNet、嵌入、多頭注意力、Transformer、SGD／Adam／AdamW 與學習率排程、編譯成 MLIR 的訓練、safetensors 與 PyTorch `.pt`、Llama 推論（SmolLM2）與 BPE 分詞器、DDPM |
 | rstat | `RStat/` | 照 R 的 API：敘述統計、`summary`、17 種分佈（d/p/q/r）、印得和 R 一樣的 `t.test` 等檢定、`aov`、`p.adjust`、`lm`、`prcomp` |
-| world | `World/` | 像 gym 的環境（CartPole-v1、FrozenLake-v1）、`make`、Q-learning、REINFORCE、PPO、gymnasium 橋接 |
+| world | `World/` | 像 gym 的環境（CartPole-v1、FrozenLake-v1）、有 render 模式的 `make`（ansi、human：經 WebSocket 的瀏覽器動畫、none）、Q-learning、REINFORCE、支援離散與連續動作並可存檔的 PPO、經閉迴路 TCP 橋接使用任何 Gymnasium 環境 |
 | plot | `Plot/` | R 的 base graphics（`plot`、`hist`、`barplot`、`boxplot`、`lines`、`abline`、`legend` 等）輸出 SVG，用 R 的 `pretty` 刻度，可多圖一頁，可輸出離線互動 HTML，並有本機檢視器 |
 | ml | `Ml/` | scikit-learn 的 API：指標、標準化、資料集、線性／ridge／lasso／邏輯迴歸、kNN、單純貝氏、決策樹、隨機森林、LinearSVC、k-means、PCA、交叉驗證、grid search |
 | opt | `Opt/` | 用自動微分梯度的梯度下降與 Adam、爬山法、模擬退火、遺傳演算法、單形法線性規劃、分支定界整數規劃（對照 scipy） |
@@ -66,6 +66,11 @@ def b : Tensor [3, 2] := a.transpose
 | `frozenlake.lee` | 打滑 FrozenLake 上的 Q-learning | 貪婪策略成功率 0.736（最佳約 0.74） |
 | `cartpole.lee` | CartPole-v1 上的 REINFORCE 與 PPO，網路用 nn | PPO 解決（貪婪平均 ≥ 475），70 秒 |
 | `gym_bridge.lee` | 經子行程把 leeai 的 CartPole 與 gymnasium 比對 | 軌跡相差 5e-8 以內 |
+| `world_demo.lee` | FrozenLake 與 CartPole 的文字軌跡、gym 風格的 handle 與 render 模式 | 與 leanai 的 world demo 相同 |
+| `world_random.lee` | 隨機策略，每回合一列表格（`--episodes`、`--seed`） | FrozenLake 1.3 % 到達、CartPole 22 步（3000 回合） |
+| `world_cartpole.lee`、`world_frozenlake.lee` | `--mode ansi`（終端機）、`human`（瀏覽器 `http://127.0.0.1:8766/`／`8765`，按鈕：重新開始、暫停、慢、快）、`none` | 封閉解策略，不需訓練：CartPole 平衡控制器撐滿 500 步，FrozenLake 最佳策略（價值迭代）成功率 74 % |
+| `world_gymenv.lee` | 任何 Gymnasium 環境上的隨機策略（`--env Pong-v4`、`Walker2d-v5`、`Humanoid-v5`、`--opt key=value`） | Pong 2000 步 1.6 秒 |
+| `world_ppo.lee` | PPO：`--mode train`（時間預算、存檔、`--resume`）、`eval`、`play`；`--selftest` 梯度檢查 | CartPole-v1（`--hidden 32`）：1.2 分鐘達 500 步，評估 100/100 回合 500 步；FrozenLake 訓練 12 分鐘成功率 0.59（最佳 0.74，由價值迭代算出） |
 | `exact_xor.lee` | 用精確（整數）張量學 XOR | 學會 XOR |
 | `mnist_mlp.lee` | 直譯器裡的 MNIST MLP（`--all`） | 85.3%，6 分鐘 |
 

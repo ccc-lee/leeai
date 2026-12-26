@@ -1,0 +1,76 @@
+import Leeai
+open Leeai
+open Leeai.World
+
+-- the command line: numbers, --help, unknown options, positional arguments
+#eval [Cli.isNumber "12", Cli.isNumber "-0.5", Cli.isNumber "3e-4", Cli.isNumber "1.5E+2", Cli.isNumber "x", Cli.isNumber "1e", Cli.isNumber "."]
+-- expect: [true, true, true, true, false, false, false]
+
+def p : Cli.Prog := ⟨"t", "a test", [Args.optionLong "episodes" "N" "episodes", Args.flagLong "resume" "resume"]⟩
+
+def describe (args : List String) : String :=
+  match p.parseList args with
+  | .error e => "error: " ++ e
+  | .ok Option.none => "help"
+  | .ok (some r) => s!"episodes {r.getD "episodes" "-"}, resume {r.flag "resume"}"
+
+#eval [describe ["--episodes", "4"], describe ["--episodes=7", "--resume"], describe ["--help"], describe ["--bogus"], describe ["extra"]]
+-- expect: ["episodes 4, resume false", "episodes 7, resume true", "help", "error: unknown option `--bogus`", "error: unexpected argument `extra`"]
+
+-- render modes: names, errors, and the JSON frames sent to the browser
+#eval (["ansi", "human", "none", "canvas"].map RenderMode.ofString?).map (fun m => (m.map RenderMode.name).getD "?")
+-- expect: ["ansi", "human", "none", "?"]
+#eval lakeFrame FrozenLake.Map.default4 5 3 0.0 true "fell into a hole"
+-- expect: "{\"game\":\"lake\",\"grid\":[[0,1,1,1],[1,2,1,2],[1,1,1,2],[2,1,1,3]],\"row\":1,\"col\":1,\"steps\":3,\"reward\":0.0,\"done\":true,\"outcome\":\"fell into a hole\"}"
+#eval jsonStr "say \"hi\"\\"
+-- expect: "\"say \\\"hi\\\"\\\\\""
+
+-- the viewer's commands
+#eval [cmdOf "{\"cmd\": \"pause\"}", cmdOf "{\"cmd\":\"fast\"}", cmdOf "restart"]
+-- expect: ["pause", "fast", "restart"]
+#eval let c := ((Ctl.init.apply "pause").apply "slow").apply "restart"; (c.paused, c.delayMs, c.restart, (c.apply "pause").paused)
+-- expect: (true, 150, true, false)
+
+-- the gymnasium bridge's JSON: options, numbers, actions
+#eval Gym.optionsJson [("obs_type", "ram"), ("frameskip", "4"), ("is_slippery", "false"), ("g", "9.81")]
+-- expect: "{\"obs_type\":\"ram\",\"frameskip\":4,\"is_slippery\":false,\"g\":9.81}"
+#eval ["0.25", "-1.5e-3", "12", "1e2"].map (fun s => match Json.parse s with
+  | .ok j => fmt (Gym.jFloat j) 4
+  | .error e => e)
+-- expect: ["0.2500", "-0.0015", "12.0000", "100.0000"]
+#eval Gym.actionJson (.continuous #[0.5, -1.0])
+-- expect: "[0.5,-1.0]"
+
+-- native environments through the closed-loop interface: FrozenLake's observation is one-hot
+def lakeOneHot : IO String := do
+  match ← Gym.make "FrozenLake-v1" [("is_slippery", "false")] 0 with
+  | .error e => return e
+  | .ok e =>
+    let o0 ← e.reset (some 0)
+    let r ← e.step (.discrete 2)
+    match o0, r with
+    | .ok o0, .ok r => return s!"{e.obsShape} {e.actionSpace.describe} {o0.toList.take 3} → {r.obs.toList.take 3}"
+    | _, _ => return "error"
+#eval lakeOneHot
+-- expect: "[16] Discrete(4) [1.0, 0.0, 0.0] → [0.0, 1.0, 0.0]"
+
+-- PPO's log-probabilities: a standard normal at 0 is -log √(2π); a uniform categorical is -log n
+#eval fmt (Ppo.gaussLogProb #[0.0] #[0.0] #[0.0]) 6
+-- expect: "-0.918939"
+#eval fmt (Ppo.gaussLogProb #[1.0, 0.0] #[0.0, Float.log 2.0] #[2.0, 2.0]) 6
+-- expect: "-3.531024"
+#eval fmt (Ppo.catLogProb #[0.3, 0.3, 0.3, 0.3] 2) 6
+-- expect: "-1.386294"
+#eval (Ppo.outDim (.discrete 6), Ppo.outDim (.box #[-1.0, -1.0, -1.0] #[1.0, 1.0, 1.0]), Ppo.argmax #[0.1, 0.7, 0.2])
+-- expect: (6, 3, 1)
+
+-- FrozenLake's optimal policy by value iteration (the model is known: no training): its arrows and its
+-- success rate (gymnasium's slippery 4×4 optimum is about 0.74)
+def arrows : String := String.join ((FrozenLake.optimalPolicy .default4 true).toList.map (fun a => #["←", "↓", "→", "↑"].getD a "?"))
+#eval arrows
+-- expect: "←↑↑↑←←←←↑↓←←←→↓←"
+def optimalRate : Float :=
+  let pol := FrozenLake.optimalPolicy .default4 true
+  successRate (frozenLake .default4 true) (fun o g => (pol.getD (stateOf o) 0, g)) 2000 (Rng.seed 9)
+#eval fmt optimalRate 2
+-- expect: "0.74"

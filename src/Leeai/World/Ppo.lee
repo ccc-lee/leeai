@@ -1,0 +1,411 @@
+/-! PPO for any `Gym.GymEnv` (native or bridged), discrete or continuous actions (leanai's `world_ppo`):
+a tanh actor-critic with two hidden layers, a categorical policy (logits) for discrete spaces and a
+Gaussian policy (mean from the actor, a learned state-independent log standard deviation) for box spaces;
+generalized advantage estimation, the clipped probability ratio, gradient-norm clipping, Adam with a
+learning rate decayed linearly to 10% over the time budget, and running normalization of observations
+and of rewards (by the standard deviation of the discounted return, as gym's `NormalizeReward`).
+
+Training runs for a time budget and saves a checkpoint (safetensors, F64: parameters, Adam's state,
+the normalization statistics, elapsed time and steps) once a minute and at the end; `--resume` continues
+from it. `evaluate` runs the deterministic policy (argmax / mean action). `gradCheck` compares the loss's
+gradient with finite differences. -/
+import Leeai.Nn
+import Leeai.World.Pg
+import Leeai.World.Gym
+
+namespace Leeai.World.Ppo
+
+open Leeai.V
+
+/-! ## The network -/
+
+/-- An MLP `i → h → h → o` with `tanh`. -/
+structure Mlp2 (i h o : Nat) where
+  l1 : Linear i h
+  l2 : Linear h h
+  l3 : Linear h o
+
+/-- A layer with Glorot-uniform weights (`±√(6/(i+o))`) and zero biases, as leanai's trainer. -/
+def glorot (i o : Nat) : Init (Linear i o) := do
+  let w ← paramUniform [i, o] (Float.sqrt (6.0 / (i + o).toFloat))
+  let b ← param (Tensor.ofArray [o] (Array.mkArray o 0.0))
+  return ⟨w, b⟩
+
+def Mlp2.init (i h o : Nat) : Init (Mlp2 i h o) := do
+  let l1 ← glorot i h
+  let l2 ← glorot h h
+  let l3 ← glorot h o
+  return ⟨l1, l2, l3⟩
+
+def Mlp2.apply {i h o n : Nat} (m : Mlp2 i h o) (x : V [n, i]) : G (V [n, o]) := do
+  let a ← m.l1.apply x
+  let t ← V.tanh a
+  let b ← m.l2.apply t
+  let u ← V.tanh b
+  m.l3.apply u
+
+/-- The actor, the critic and the Gaussian policy's log standard deviation (unused for discrete actions). -/
+structure Net (i h o : Nat) where
+  pi : Mlp2 i h o
+  vf : Mlp2 i h 1
+  logStd : P [o]
+
+def Net.init (i h o : Nat) : Init (Net i h o) := do
+  let pi ← Mlp2.init i h o
+  let vf ← Mlp2.init i h 1
+  let ls ← param (Tensor.ofArray [o] (Array.mkArray o (-0.5)))
+  return ⟨pi, vf, ls⟩
+
+/-- The actor's output (logits or mean) for one observation. -/
+def Net.actor1 {i h o : Nat} (m : Net i h o) (st : Store) (x : Array Float) : Array Float :=
+  (forwardWith st (do
+    let xv ← V.const (Tensor.ofArray [1, i] x)
+    m.pi.apply xv)).data
+
+def Net.value1 {i h o : Nat} (m : Net i h o) (st : Store) (x : Array Float) : Float :=
+  (forwardWith st (do
+    let xv ← V.const (Tensor.ofArray [1, i] x)
+    m.vf.apply xv)).data.getD 0 0.0
+
+def halfLog2Pi : Float := 0.9189385332046727
+
+/-- The log-probability of `a` under the Gaussian with means `mu` and log standard deviations `ls`. -/
+def gaussLogProb (mu ls a : Array Float) : Float :=
+  (List.range mu.size).foldl (fun s j =>
+    let z := (a.getD j 0.0 - mu.getD j 0.0) / Float.exp (ls.getD j 0.0)
+    s - 0.5 * z * z - ls.getD j 0.0 - halfLog2Pi) 0.0
+
+/-- The log-probability of action `a` under the softmax of `logits`. -/
+def catLogProb (logits : Array Float) (a : Nat) : Float :=
+  let mx := logits.foldl Float.max (-1.0e300)
+  logits.getD a 0.0 - (mx + Float.log (logits.foldl (fun s l => s + Float.exp (l - mx)) 0.0))
+
+def argmax (xs : Array Float) : Nat :=
+  ((List.range xs.size).foldl (fun (acc : Nat × Float) k =>
+    if xs.getD k 0.0 > acc.2 then (k, xs.getD k 0.0) else acc) (0, -1.0e300)).1
+
+/-- The size of the actor's output for a space (actions, or action dimensions). -/
+def outDim : Space → Nat
+  | .discrete n => n
+  | .box lo _ => lo.size
+
+def isDiscrete : Space → Bool
+  | .discrete _ => true
+  | .box _ _ => false
+
+/-! ## The loss -/
+
+/-- Log-probabilities of the batch's discrete actions. -/
+def catLp {i h o n : Nat} (m : Net i h o) (x : V [n, i]) (acts : Ix n) : G (V [n]) := do
+  let lg ← m.pi.apply x
+  let lsm ← V.logSoftmax lg
+  V.pick lsm acts
+
+/-- Log-probabilities of the batch's continuous actions: `Σ_j -z²/2 - log σ_j - log √(2π)`. -/
+def gaussLp {i h o n : Nat} (m : Net i h o) (x : V [n, i]) (acts : Tensor [n, o]) : G (V [n]) := do
+  let mu ← m.pi.apply x
+  let ls ← V.broadcast m.logStd.v [n, o]
+  let av ← V.const acts
+  let d ← V.sub av mu
+  let nls ← V.neg ls
+  let inv ← V.exp nls
+  let z ← V.mul d inv
+  let z2 ← V.square z
+  let hz ← V.scale (-0.5) z2
+  let t ← V.sub hz ls
+  let t2 ← V.addScalar (-halfLog2Pi) t
+  V.sumAxis 1 t2
+
+/-- A minibatch: observations, actions (discrete indices or continuous vectors), old log-probabilities,
+advantages and value targets. -/
+structure Batch (n i o : Nat) where
+  obs : Tensor [n, i]
+  disc : Ix n
+  cont : Tensor [n, o]
+  oldLp : Tensor [n]
+  adv : Tensor [n]
+  ret : Tensor [n]
+
+/-- The clipped surrogate (negated) plus `c ·` the value error. -/
+def loss {i h o n : Nat} (m : Net i h o) (discrete : Bool) (b : Batch n i o) (eps c : Float) : G (V []) := do
+  let x ← V.const b.obs
+  let lp ← if discrete then catLp m x b.disc else gaussLp m x b.cont
+  let olp ← V.const b.oldLp
+  let d ← V.sub lp olp
+  let ratio ← V.exp d
+  let av ← V.const b.adv
+  let s1 ← V.mul ratio av
+  let rc ← vclip ratio (1.0 - eps) (1.0 + eps)
+  let s2 ← V.mul rc av
+  let sur ← vmin s1 s2
+  let ms ← V.mean sur
+  let pl ← V.neg ms
+  let v ← m.vf.apply x
+  let vflat ← V.op1 .reshape v [n]
+  let rv ← V.const b.ret
+  let vl ← mseLoss vflat rv
+  let vc ← V.scale c vl
+  V.add pl vc
+
+/-! ## Options and the training state -/
+
+structure Options where
+  minutes : Float := 10.0
+  lr : Float := 3e-4
+  rollout : Nat := 2048
+  epochs : Nat := 10
+  minibatch : Nat := 64
+  hidden : Nat := 64
+  seed : Nat := 0
+  normObs : Bool := true
+  gamma : Float := 0.99
+  lambda : Float := 0.95
+  clipEps : Float := 0.2
+  valueCoef : Float := 0.25
+  maxGradNorm : Float := 0.5
+
+/-- Everything a checkpoint keeps besides the parameters' layout. -/
+structure State where
+  st : Store
+  optim : Optim
+  obsNorm : ObsNorm
+  retNorm : ObsNorm
+  /-- Seconds trained (over all runs), environment steps, updates. -/
+  elapsed : Float
+  steps : Nat
+  updates : Nat
+
+instance : Inhabited State :=
+  ⟨⟨Store.empty, Optim.new Method.adamDefault (Schedule.constant 0.0), ObsNorm.init 0, ObsNorm.init 0, 0.0, 0, 0⟩⟩
+
+/-- The episode in progress and the generator. -/
+structure Cursor where
+  ob : Array Float
+  epLen : Nat
+  epRet : Float
+  /-- The discounted return so far (for reward normalization). -/
+  disc : Float
+  g : Rng
+
+/-- A rollout's data. -/
+structure Rollout where
+  obs : Array (Array Float)
+  acts : Array (Array Float)
+  lps : Array Float
+  advs : Array Float
+  rets : Array Float
+  /-- Raw returns and lengths of the episodes that ended. -/
+  finished : Array (Float × Nat)
+
+def Rollout.empty : Rollout := ⟨Array.empty, Array.empty, Array.empty, Array.empty, Array.empty, Array.empty⟩
+
+/-- The standard deviation kept by a one-dimensional `ObsNorm`. -/
+def retStd (n : ObsNorm) : Float :=
+  if n.count < 2.0 then 1.0 else Float.sqrt (n.m2.getD 0 1.0 / n.count + 1e-8)
+
+/-! ## Acting -/
+
+/-- A sampled action (as floats), its log-probability and the action for the environment. -/
+def sample {i h o : Nat} (m : Net i h o) (st : Store) (sp : Space) (x : Array Float) (g : Rng) :
+    (Array Float × Float × Gym.Action) × Rng :=
+  let out := m.actor1 st x
+  match sp with
+  | .discrete _ =>
+    let (a, g) := sampleCat out g
+    ((#[a.toFloat], catLogProb out a, .discrete a), g)
+  | .box _ _ =>
+    let ls := (m.logStd.get st).data
+    let (a, g) := (List.range out.size).foldl (fun (acc : Array Float × Rng) j =>
+      let (z, g) := acc.2.normal
+      (acc.1.push (out.getD j 0.0 + Float.exp (ls.getD j 0.0) * z), g)) (Array.empty, g)
+    ((a, gaussLogProb out ls a, .continuous a), g)
+
+/-- The deterministic action: the most likely one, or the mean clipped to the box. -/
+def greedy {i h o : Nat} (m : Net i h o) (st : Store) (sp : Space) (x : Array Float) : Gym.Action :=
+  let out := m.actor1 st x
+  match sp with
+  | .discrete _ => .discrete (argmax out)
+  | .box lo hi => .continuous ((Array.range out.size).map (fun j =>
+      Float.max (lo.getD j 0.0) (Float.min (hi.getD j 0.0) (out.getD j 0.0))))
+
+instance : Inhabited StepResult := ⟨⟨Array.empty, 0.0, true, false⟩⟩
+
+def unwrap {α : Type} [Inhabited α] (r : Except String α) : IO α := do
+  match r with
+  | .ok a => return a
+  | .error e =>
+    IO.eprintln ("error: environment: " ++ e)
+    IO.exit 1
+    return default
+
+/-- `(x - mean) / (std + 1e-8)` with the unbiased standard deviation (torch's `.std()`). -/
+def normalizeUnbiased (xs : Array Float) : Array Float :=
+  let n := xs.size.toFloat
+  let m := xs.foldl (· + ·) 0.0 / Float.max n 1.0
+  let v := xs.foldl (fun s x => s + (x - m) * (x - m)) 0.0 / Float.max (n - 1.0) 1.0
+  xs.map (fun x => (x - m) / (Float.sqrt v + 1e-8))
+
+/-- Collects `n` steps. -/
+def collect {i h o : Nat} (m : Net i h o) (e : Gym.GymEnv) (opt : Options) (s : State) (c : Cursor) (n : Nat) :
+    IO (Rollout × State × Cursor) := do
+  let mut r := Rollout.empty
+  let mut s := s
+  let mut c := c
+  let mut segR : Array Float := Array.empty
+  let mut segV : Array Float := Array.empty
+  for k in List.range n do
+    if opt.normObs then s := { s with obsNorm := s.obsNorm.add c.ob }
+    let x := if opt.normObs then s.obsNorm.apply c.ob else c.ob
+    let ((a, lp, act), g) := sample m s.st e.actionSpace x c.g
+    let v := m.value1 s.st x
+    let res ← unwrap (← e.step act)
+    let disc := opt.gamma * c.disc + res.reward
+    let retNorm := s.retNorm.add #[disc]
+    s := { s with retNorm := retNorm, steps := s.steps + 1 }
+    r := { r with obs := r.obs.push x, acts := r.acts.push a, lps := r.lps.push lp }
+    segR := segR.push (Float.max (-10.0) (Float.min 10.0 (res.reward / retStd retNorm)))
+    segV := segV.push v
+    let ended := res.terminated || res.truncated
+    if ended || k + 1 == n then
+      let xn := if opt.normObs then s.obsNorm.apply res.obs else res.obs
+      let lastV := m.value1 s.st xn
+      let (ad, rt) := gae segR segV lastV res.terminated opt.gamma opt.lambda
+      r := { r with advs := r.advs ++ ad, rets := r.rets ++ rt }
+      segR := (Array.empty : Array Float)
+      segV := (Array.empty : Array Float)
+    if ended then
+      r := { r with finished := r.finished.push (c.epRet + res.reward, c.epLen + 1) }
+      let ob ← unwrap (← e.reset none)
+      c := (⟨ob, 0, 0.0, 0.0, g⟩ : Cursor)
+    else
+      c := (⟨res.obs, c.epLen + 1, c.epRet + res.reward, disc, g⟩ : Cursor)
+  return (r, s, c)
+
+/-- `epochs` passes of shuffled minibatch steps over a rollout at learning rate `lr`; the mean loss. -/
+def update {i h o : Nat} (m : Net i h o) (sp : Space) (opt : Options) (s : State) (r : Rollout) (lr : Float) (g : Rng) :
+    (State × Float) × Rng := Id.run do
+  let n := r.obs.size
+  let discrete := isDiscrete sp
+  let mut s := { s with optim := { s.optim with schedule := Schedule.constant lr } }
+  let mut g := g
+  let mut total := 0.0
+  let mut count := 0
+  for _ in List.range opt.epochs do
+    let (perm, g1) := Rng.perm n g
+    g := g1
+    for b in List.range ((n + opt.minibatch - 1) / opt.minibatch) do
+      let ix := perm.extract (b * opt.minibatch) (Nat.min n (b * opt.minibatch + opt.minibatch))
+      let k := ix.size
+      let pickF := fun (xs : Array Float) => ix.map (fun j => xs.getD j 0.0)
+      let batch : Batch k i o :=
+        ⟨rows (n := k) (d := i) (ix.map (fun j => r.obs.getD j Array.empty)),
+         ⟨ix.map (fun j => ((r.acts.getD j Array.empty).getD 0 0.0).toNat)⟩,
+         rows (n := k) (d := o) (ix.map (fun j => r.acts.getD j Array.empty)),
+         Tensor.ofArray [k] (pickF r.lps), Tensor.ofArray [k] (normalizeUnbiased (pickF r.advs)), Tensor.ofArray [k] (pickF r.rets)⟩
+      let (l, gs) := lossAndGrad s.st (loss m discrete batch opt.clipEps opt.valueCoef)
+      let (o', st') := s.optim.step s.st (clipGradNorm gs opt.maxGradNorm)
+      s := { s with optim := o', st := st' }
+      total := total + l
+      count := count + 1
+  return ((s, if count == 0 then 0.0 else total / count.toFloat), g)
+
+/-! ## Evaluation -/
+
+/-- The rest of a deterministic episode from `ob` (at most `k` more steps); `draw` runs after every step. -/
+def episodeFrom {i h o : Nat} (m : Net i h o) (st : Store) (e : Gym.GymEnv) (norm : Option ObsNorm)
+    (draw : IO Unit) : Nat → Array Float → Float → Nat → IO (Float × Nat)
+  | 0, _, ret, len => pure (ret, len)
+  | k + 1, ob, ret, len => do
+    let x := match norm with
+      | some n => n.apply ob
+      | none => ob
+    let res ← unwrap (← e.step (greedy m st e.actionSpace x))
+    draw
+    if res.terminated || res.truncated then return (ret + res.reward, len + 1)
+    episodeFrom m st e norm draw k res.obs (ret + res.reward) (len + 1)
+
+/-- One deterministic episode (at most `limit` steps): its return and length. -/
+def episode {i h o : Nat} (m : Net i h o) (st : Store) (e : Gym.GymEnv) (norm : Option ObsNorm)
+    (draw : IO Unit) (limit : Nat) (seed : Option Nat) : IO (Float × Nat) := do
+  let ob ← unwrap (← e.reset seed)
+  episodeFrom m st e norm draw limit ob 0.0 0
+
+/-! ## Checkpoints -/
+
+def strFloats (s : String) : Array Float := s.data.toArray.map (fun c => c.toNat.toFloat)
+def floatsStr (xs : Array Float) : String := String.mk (xs.toList.map (fun x => Char.ofNat x.toNat))
+
+/-- Saves the state for environment `id` with hidden width `hidden`. -/
+def saveCheckpoint (path id : String) (hidden : Nat) (s : State) : IO Unit := do
+  let ps := (List.range s.st.size).map (fun k => (s!"p{k}", s.st.shapes.getD k [], s.st.vals.getD k Array.empty))
+  let ms := (List.range s.optim.m.size).map (fun k =>
+    let a := s.optim.m.getD k Array.empty
+    (s!"adam_m{k}", [a.size], a))
+  let vs := (List.range s.optim.v.size).map (fun k =>
+    let a := s.optim.v.getD k Array.empty
+    (s!"adam_v{k}", [a.size], a))
+  let envId := strFloats id
+  let meta := #[hidden.toFloat, s.elapsed, s.steps.toFloat, s.updates.toFloat, s.optim.t.toFloat,
+    s.obsNorm.count, s.retNorm.count]
+  let d := s.obsNorm.mean.size
+  let misc : List (String × Shape × Array Float) :=
+    [("env", [envId.size], envId), ("meta", [meta.size], meta),
+     ("obs_mean", [d], s.obsNorm.mean), ("obs_m2", [d], s.obsNorm.m2),
+     ("ret_mean", [1], s.retNorm.mean), ("ret_m2", [1], s.retNorm.m2)]
+  let dir := Path.parent path
+  if !dir.isEmpty then
+    let _ ← IO.FS.createDirAll dir
+    pure ()
+  Safetensors.writeFile (path ++ ".tmp") "F64" (ps ++ ms ++ vs ++ misc)
+  let _ ← IO.FS.rename (path ++ ".tmp") path
+  pure ()
+
+def findT (ts : List STensor) (name : String) : Array Float :=
+  match ts.find? (fun t => t.name == name) with
+  | some t => t.data
+  | none => Array.empty
+
+/-- Loads a checkpoint into `s` (whose store has the network's layout); the error when the environment,
+the hidden width or a shape does not match. -/
+def loadCheckpoint (path id : String) (hidden : Nat) (s : State) : IO (Except String State) := do
+  if !(← IO.FS.exists path) then return .error ("no checkpoint at " ++ path)
+  let ts ← Safetensors.readFile path
+  let envId := floatsStr (findT ts "env")
+  if envId != id then return .error ("the checkpoint is for " ++ envId ++ ", not " ++ id)
+  let meta := findT ts "meta"
+  if (meta.getD 0 0.0).toNat != hidden then
+    return .error ("the checkpoint has --hidden " ++ toString (meta.getD 0 0.0).toNat ++ ", not " ++ toString hidden)
+  let bad := (List.range s.st.size).filter (fun k => (findT ts s!"p{k}").size != (s.st.vals.getD k Array.empty).size)
+  if !bad.isEmpty then return .error s!"parameters {bad}: shape mismatch"
+  let vals := (Array.range s.st.size).map (fun k => findT ts s!"p{k}")
+  let nm := (List.range s.st.size).map (fun k => findT ts s!"adam_m{k}")
+  let nv := (List.range s.st.size).map (fun k => findT ts s!"adam_v{k}")
+  let adam := nm.all (fun a => !a.isEmpty)
+  let optim := { s.optim with t := (meta.getD 4 0.0).toNat,
+    m := if adam then nm.toArray else Array.empty, v := if adam then nv.toArray else Array.empty }
+  return .ok { s with st := { s.st with vals := vals }, optim := optim,
+    obsNorm := ⟨meta.getD 5 1e-4, findT ts "obs_mean", findT ts "obs_m2"⟩,
+    retNorm := ⟨meta.getD 6 1e-4, findT ts "ret_mean", findT ts "ret_m2"⟩,
+    elapsed := meta.getD 1 0.0, steps := (meta.getD 2 0.0).toNat, updates := (meta.getD 3 0.0).toNat }
+
+/-! ## Gradient check -/
+
+/-- The largest difference between the loss's gradient and central finite differences (step `eps`),
+relative to the gradient's largest entry. -/
+def gradCheck {i h o n : Nat} (m : Net i h o) (discrete : Bool) (st : Store) (b : Batch n i o) (eps : Float) : Float := Id.run do
+  let f := fun (s : Store) => (lossAndGrad s (loss m discrete b 0.2 0.5)).1
+  let (_, gs) := lossAndGrad st (loss m discrete b 0.2 0.5)
+  let mut worst := 0.0
+  let mut scale := 1e-12
+  for k in List.range st.size do
+    let p := st.vals.getD k Array.empty
+    for j in List.range p.size do
+      let up := { st with vals := st.vals.set! k (p.set! j (p.getD j 0.0 + eps)) }
+      let dn := { st with vals := st.vals.set! k (p.set! j (p.getD j 0.0 - eps)) }
+      let num := (f up - f dn) / (2.0 * eps)
+      let an := (gs.getD k Array.empty).getD j 0.0
+      worst := Float.max worst (Float.abs (num - an))
+      scale := Float.max scale (Float.abs an)
+  return worst / scale
+
+end Leeai.World.Ppo

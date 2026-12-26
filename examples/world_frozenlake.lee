@@ -1,0 +1,15 @@
+-- Slippery FrozenLake under its optimal policy (value iteration, no training), drawn (leanai's `lake exe frozenlake`).
+-- leeai: expect-subset
+-- Run: lee build -o build/world_frozenlake examples/world_frozenlake.lee
+--      ./build/world_frozenlake                     text animation in the terminal, 3 episodes
+--      ./build/world_frozenlake --mode human        browser animation at http://127.0.0.1:8765/
+--      ./build/world_frozenlake --mode none --episodes 10
+-- Options: --mode ansi|human|none, --episodes N, --port P, --seed S, --no-browser, --connections N, --help.
+import Leeai
+open Leeai.World
+
+def main : IO Unit := viewerMain "world_frozenlake" "FrozenLake-v1" 8765
+-- args: --mode none --episodes 3
+-- expect: episode 1: 100 steps, return 0.0, out of steps
+-- expect: episode 2: 19 steps, return 0.0, fell into a hole
+-- expect: episode 3: 40 steps, return 1.0, reached the goal!

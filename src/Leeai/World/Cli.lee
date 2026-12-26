@@ -1,0 +1,109 @@
+/-! Command lines of the world programs (`examples/world_*.lee`), on `Std.Args`, with the conventions of
+leanai's world programs: options `--name value` (or `--name=value`), switches without a value, no
+positional arguments; `--help` prints the usage and exits 0; an unknown option, a missing value or a bad
+number prints the error and the usage to stderr and exits 1. -/
+import Std.Args
+import Leeai.World.Gym
+
+namespace Leeai.World.Cli
+
+/-- A program's name, synopsis line and options (`--help` is added). -/
+structure Prog where
+  name : String
+  about : String
+  specs : List Args.Spec
+
+def Prog.allSpecs (p : Prog) : List Args.Spec := p.specs ++ [Args.flag "help" 'h' "print this help and exit"]
+
+def Prog.usage (p : Prog) : String := p.about ++ "\n" ++ Args.usage p.name "[options]" p.allSpecs
+
+/-- Prints the error and the usage to stderr and exits 1. -/
+def Prog.fail {α : Type} [Inhabited α] (p : Prog) (msg : String) : IO α := do
+  IO.eprintln (p.name ++ ": " ++ msg)
+  IO.eprint (Args.usage p.name "[options]" p.allSpecs)
+  IO.exit 1
+  return default
+
+/-- Parses `args` (`Except`: the error message, `none` for `--help`). -/
+def Prog.parseList (p : Prog) (args : List String) : Except String (Option Args.Parsed) :=
+  match Args.parse p.allSpecs args with
+  | .error e => .error e
+  | .ok r =>
+    if r.flag "help" then .ok Option.none
+    else match r.positional with
+      | [] => .ok (some r)
+      | a :: _ => .error ("unexpected argument `" ++ a ++ "`")
+
+/-- Parses the program's arguments: `--help` and errors end the program. -/
+def Prog.parse (p : Prog) : IO Args.Parsed := do
+  match p.parseList (← IO.getArgs) with
+  | .error e => p.fail e
+  | .ok Option.none =>
+    IO.print p.usage
+    IO.exit 0
+    return default
+  | .ok (some r) => return r
+
+/-- Whether `s` is a decimal number (`12`, `-0.5`, `3e-4`, `1.5E+2`). -/
+def isNumber (s : String) : Bool :=
+  let body := if s.startsWith "-" || s.startsWith "+" then s.drop 1 else s
+  let parts := (body.replace "E" "e").splitOn "e"
+  let mant := parts.getD 0 ""
+  let digitsOk := fun (t : String) => t.all Char.isDigit
+  let mantOk := match mant.splitOn "." with
+    | [a] => !a.isEmpty && digitsOk a
+    | [a, b] => !(a.isEmpty && b.isEmpty) && digitsOk a && digitsOk b
+    | _ => false
+  let expOk := match parts with
+    | [_] => true
+    | [_, e] =>
+      let e := if e.startsWith "-" || e.startsWith "+" then e.drop 1 else e
+      !e.isEmpty && digitsOk e
+    | _ => false
+  mantOk && expOk
+
+/-- A number option as a natural number (a default when absent). -/
+def natOpt (p : Prog) (r : Args.Parsed) (name : String) (dflt : Nat) : IO Nat := do
+  match r.get? name with
+  | Option.none => return dflt
+  | some v =>
+    match v.toNat? with
+    | some n => return n
+    | Option.none => p.fail ("--" ++ name ++ " needs a non-negative integer, got `" ++ v ++ "`")
+
+/-- A number option as a float. -/
+def floatOpt (p : Prog) (r : Args.Parsed) (name : String) (dflt : Float) : IO Float := do
+  match r.get? name with
+  | Option.none => return dflt
+  | some v =>
+    if isNumber v then return Gym.parseFloat ((v.replace "E" "e").replace "e+" "e")
+    else p.fail ("--" ++ name ++ " needs a number, got `" ++ v ++ "`")
+
+/-- An option that must be one of `choices`. -/
+def choiceOpt (p : Prog) (r : Args.Parsed) (name : String) (choices : List String) (dflt : String) : IO String := do
+  let v := r.getD name dflt
+  if choices.contains v then return v
+  else p.fail ("--" ++ name ++ " must be one of " ++ ", ".intercalate choices ++ ", got `" ++ v ++ "`")
+
+/-- A required string option. -/
+def requiredOpt (p : Prog) (r : Args.Parsed) (name : String) : IO String := do
+  match r.get? name with
+  | some v => return v
+  | Option.none => p.fail ("--" ++ name ++ " is required")
+
+/-- A table with right-aligned columns (the first row is the header), under a title. -/
+def table (title : String) (rows : List (List String)) : String :=
+  let ncol := rows.foldl (fun m r => Nat.max m r.length) 0
+  let width := fun (j : Nat) => rows.foldl (fun m r => Nat.max m ((r.getD j "").length)) 0
+  let ws := (List.range ncol).map width
+  let line := fun (r : List String) =>
+    "  ".intercalate ((List.range ncol).map (fun j =>
+      let c := r.getD j ""
+      String.mk (List.replicate (ws.getD j 0 - c.length) ' ') ++ c))
+  let rule := String.mk (List.replicate (ws.foldl (· + ·) 0 + 2 * (ncol - 1)) '-')
+  let head := if title.isEmpty then "" else title ++ "\n"
+  match rows with
+  | [] => head
+  | h :: rest => head ++ line h ++ "\n" ++ rule ++ "\n" ++ String.join (rest.map (fun r => line r ++ "\n"))
+
+end Leeai.World.Cli

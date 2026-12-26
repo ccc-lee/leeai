@@ -90,4 +90,8 @@ def successRate (e : Env) (policy : Array Float → Rng → Nat × Rng) (n : Nat
     if rs.foldl (· + ·) 0.0 > 0.0 then wins := wins + 1
   return wins.toFloat / n.toFloat
 
+/-- FrozenLake's optimal action values from value iteration (no training), as a Q-table. -/
+def lakeValueIteration (m : FrozenLake.Map) (slippery : Bool) (gamma : Float) (iters : Nat) : QTable :=
+  ⟨m.states, 4, FrozenLake.valueIteration m slippery gamma iters⟩
+
 end Leeai.World

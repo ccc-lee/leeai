@@ -41,8 +41,12 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   optimizer, an `scf.for` over the steps) to one program; `Mlir.forward` evaluates a model through MLIR. `IntData` can hold token sequences (`xVocab`, `yLen`,
   padding labels ≥ `classes`) for `crossEntropyMasked`. Trace for
   compiling on `Store.recordTape` (nodes only, no values computed).
-- `World/`: `CartPole`, `FrozenLake` (pure), `Env` (`make`, `Handle` with `IO.Ref`, `rollout`), `Agents` (Q-learning),
-  `Pg` (REINFORCE, PPO on nn), `Gym` (gymnasium through `IO.Process.output`; open-loop only, lee-requests #13).
+- `World/`: `CartPole`, `FrozenLake` (pure), `Env` (`make`, `Handle` with `IO.Ref` and a render mode, `makeHandle`,
+  JSON frames, `rollout`), `Agents` (Q-learning), `Pg` (REINFORCE, PPO on nn), `Gym` (closed loop: `Gym.make` → `GymEnv`,
+  native or through `scripts/gym_bridge.py` over TCP, since Lee has no pipes to a child (lee-requests #13); open-loop
+  `replay`), `WebAnim` (`render_mode=human`: page + `Std.WebSocket` animation, `viewerMain`), `Cli` (`Std.Args` with
+  leanai's conventions), `Ppo` (`world_ppo`: discrete/continuous, checkpoints, `gradCheck`). Examples `world_*.lee`;
+  test.sh's `-- args:` and `-- leeai: expect-subset` markers serve them.
 - `Opt/` (namespace `Leeai.Opt`): gradient methods (`gradAD` from autograd), hill climbing, annealing, GA, LP, MILP.
 - `Graph/` (namespace `Leeai.Graph`, networkx-like): `Basic`, `Algorithms`, `Proofs` (path certificates).
 - `Sym/` (namespace `Leeai.Sym`, sympy-like): `Q` rationals, `Expr` with `norm` (canonical form; prints like sympy's
@@ -107,4 +111,9 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   helpers. `Array.replicate`/`Array.filterMap` do not exist (`Array.mkArray`, `filter` + `map`); there is no `HPow`.
 - In a multi-line structure literal or `{ s with … }`, each field line needs a trailing comma. A multi-line `#eval let …`
   does not parse: use a `def`.
+- `←` needs parentheses after `if` (`if (← e) then`) and cannot open a `match` inside a `let … :=` or a structure field
+  (bind it with `let x ← e` first); `let x ← if c then do …` does not parse: move the branch into a helper. In an
+  equation-style `def` (`| 0 => …`), write `pure …`, not `return …`, as an arm's whole body. Use recursion with fuel
+  instead of `while` in pure-style code; `partial def` needs `Inhabited` of the result. Matmul-heavy code: the
+  interpreter does ~40 MFLOP/s natively (`Tensor.matmul` is a recursive dot product, bit-identical to `Cpu`).
 - A function used in `decide` (e.g. `Shape.numel` in a `reshape` proof) must be `@[reducible]`.

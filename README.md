@@ -30,7 +30,7 @@ def b : Tensor [3, 2] := a.transpose
 | backend | `Mlir`, `Metal`, `Cpu` | tapes lowered to linalg/tensor/arith/math, run with `mlir-runner`; targets `cpu` (f64), `f32`, `mps`; a whole tape as generated Metal kernels on the Apple GPU, or as one generated C program (bit-identical to the interpreter) |
 | nn | `Nn/` | parameters, `Linear`, `Conv2d`, LeNet, LayerNorm, BatchNorm, GroupNorm, ResNet, embeddings, multi-head attention, Transformer, SGD/Adam/AdamW and schedules, training compiled to MLIR, safetensors and PyTorch `.pt`, Llama inference (SmolLM2) with a BPE tokenizer, DDPM |
 | rstat | `RStat/` | R's API: descriptive statistics, `summary`, 17 distributions (d/p/q/r), `t.test` and other tests printed like R, `aov`, `p.adjust`, `lm`, `prcomp` |
-| world | `World/` | gym-like environments (CartPole-v1, FrozenLake-v1), `make`, Q-learning, REINFORCE, PPO, a gymnasium bridge |
+| world | `World/` | gym-like environments (CartPole-v1, FrozenLake-v1), `make` with render modes (ansi, human: a browser animation over WebSocket, none), Q-learning, REINFORCE, PPO for discrete and continuous actions with checkpoints, any Gymnasium environment through a closed-loop TCP bridge |
 | plot | `Plot/` | R's base graphics (`plot`, `hist`, `barplot`, `boxplot`, `lines`, `abline`, `legend`, …) to SVG with R's `pretty` ticks, multi-panel pages, an offline interactive HTML page, a local viewer |
 | ml | `Ml/` | scikit-learn's API: metrics, scalers, datasets, linear/ridge/lasso/logistic regression, kNN, naive Bayes, decision trees, random forests, LinearSVC, k-means, PCA, cross-validation, grid search |
 | opt | `Opt/` | gradient descent and Adam with autograd gradients, hill climbing, simulated annealing, a genetic algorithm, simplex LP, branch-and-bound MILP (as scipy) |
@@ -68,6 +68,11 @@ and checks them all). MNIST needs `scripts/get-mnist.sh`, CIFAR-10 `scripts/get-
 | `frozenlake.lee` | Q-learning on the slippery FrozenLake | greedy success 0.736 (optimum ≈ 0.74) |
 | `cartpole.lee` | REINFORCE and PPO on CartPole-v1 with nn networks | PPO solves it (greedy mean ≥ 475), 70 s |
 | `gym_bridge.lee` | leeai's CartPole against gymnasium's through a subprocess | trajectories equal to 5e-8 |
+| `world_demo.lee` | text traces of FrozenLake and CartPole, gym-style handles and render modes | as leanai's world demo |
+| `world_random.lee` | random policies, one table row per episode (`--episodes`, `--seed`) | FrozenLake 1.3 % goals, CartPole 22 steps (3000 episodes) |
+| `world_cartpole.lee`, `world_frozenlake.lee` | `--mode ansi` (terminal), `human` (browser at `http://127.0.0.1:8766/` / `8765`, buttons restart, pause, slow, fast), `none` | closed-form policies, no training: CartPole's balancing controller holds 500 steps, FrozenLake's optimal policy (value iteration) succeeds 74 % |
+| `world_gymenv.lee` | a random policy on any Gymnasium environment (`--env Pong-v4`, `Walker2d-v5`, `Humanoid-v5`, `--opt key=value`) | Pong 2000 steps in 1.6 s |
+| `world_ppo.lee` | PPO: `--mode train` (time budget, checkpoint, `--resume`), `eval`, `play`; `--selftest` gradient check | CartPole-v1 (`--hidden 32`): 500 steps after 1.2 min, 100/100 eval episodes at 500; FrozenLake 0.59 success after 12 min (optimum 0.74, from value iteration) |
 | `exact_xor.lee` | XOR with the exact (integer) tensors | learns XOR |
 | `mnist_mlp.lee` | the MNIST MLP in the interpreter (`--all`) | 85.3 %, 6 min |
 

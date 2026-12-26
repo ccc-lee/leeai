@@ -1,0 +1,55 @@
+-- Random-policy simulation of slippery FrozenLake and CartPole, one table row per episode
+-- leeai: expect-subset
+-- (leanai's `lake exe world`).
+-- Run: lee build -o build/world_random examples/world_random.lee
+--      ./build/world_random [--episodes N (5)] [--seed S (0)]
+import Leeai
+open Leeai
+open Leeai.World
+
+def prog : Cli.Prog :=
+  ⟨"world_random", "Random-policy simulation of FrozenLake (slippery) and CartPole.",
+   [Args.optionLong "episodes" "N" "episodes per environment (default 5)",
+    Args.optionLong "seed" "S" "random seed (default 0)"]⟩
+
+/-- One random episode on FrozenLake (at most 200 steps): steps and outcome. -/
+def lakeEpisode (m : FrozenLake.Map) : Nat → Nat → Nat → Rng → (Nat × String) × Rng
+  | 0, _, steps, g => ((steps, "out of steps"), g)
+  | k + 1, s, steps, g =>
+    let (a, g) := g.below 4
+    let (o, g) := FrozenLake.step m true s a g
+    if o.done then ((steps + 1, if Float.lt 0.0 o.reward then "reached the goal!" else "fell into a hole"), g)
+    else lakeEpisode m k o.state (steps + 1) g
+
+/-- One random episode on CartPole (gym's reset, at most 500 steps): the steps it lasted. -/
+def cartEpisode : Nat → Nat → CartPole.State → Rng → Nat × Rng
+  | 0, t, _, g => (t, g)
+  | k + 1, t, s, g =>
+    let (a, g) := g.below 2
+    let s := CartPole.step s a
+    if CartPole.terminated s then (t + 1, g) else cartEpisode k (t + 1) s g
+
+def lakeRows (n : Nat) (g : Rng) : List (List String) × Rng :=
+  (List.range n).foldl (fun (acc : List (List String) × Rng) e =>
+    let ((steps, oc), g) := lakeEpisode FrozenLake.Map.default4 200 0 0 acc.2
+    (acc.1 ++ [[toString (e + 1), toString steps, oc]], g)) ([], g)
+
+def cartRows (n : Nat) (g : Rng) : List (List String) × List Nat × Rng :=
+  (List.range n).foldl (fun (acc : List (List String) × List Nat × Rng) e =>
+    let (s, g) := CartPole.reset acc.2.2
+    let (t, g) := cartEpisode CartPole.maxSteps 0 s g
+    (acc.1 ++ [[toString (e + 1), toString t, fmt t.toFloat 1]], acc.2.1 ++ [t], g)) ([], [], g)
+
+def main : IO Unit := do
+  let r ← prog.parse
+  let episodes ← Cli.natOpt prog r "episodes" 5
+  let seed ← Cli.natOpt prog r "seed" 0
+  let (lake, g) := lakeRows episodes (Rng.seed seed)
+  IO.print (Cli.table "FrozenLake-v1 (random policy, slippery)" ([["episode", "steps", "outcome"]] ++ lake))
+  IO.println ""
+  let (cart, ts, _) := cartRows episodes g
+  IO.print (Cli.table "CartPole-v1 (random policy)" ([["episode", "steps survived", "return"]] ++ cart))
+  let goals := (lake.filter (fun row => row.getD 2 "" == "reached the goal!")).length
+  let mean := if episodes == 0 then 0.0 else (ts.foldl (· + ·) 0).toFloat / episodes.toFloat
+  IO.println s!"\nFrozenLake goals: {goals}/{episodes}; CartPole mean steps: {fmt mean 1}"
+-- expect: FrozenLake goals: 0/5; CartPole mean steps: 16.2

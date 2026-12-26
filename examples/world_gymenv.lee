@@ -1,0 +1,73 @@
+-- A random policy on any Gymnasium environment (leanai's `lake exe gymenv`): CartPole-v1 and FrozenLake-v1
+-- are native, every other id runs in Python's gymnasium through the TCP bridge scripts/gym_bridge.py
+-- (needs gymnasium; mujoco for Walker2d/Humanoid, ale-py for Pong). Run from leeai's root:
+-- leeai: expect-subset
+--   lee build -o build/world_gymenv examples/world_gymenv.lee
+--   ./build/world_gymenv --env Pong-v4                    (RAM observations unless --opt obs_type=rgb)
+--   ./build/world_gymenv --env Walker2d-v5 --episodes 3
+--   ./build/world_gymenv --env Humanoid-v5 --max-steps 200
+--   ./build/world_gymenv --env Pendulum-v1 --opt g=9.81
+-- Options: --env ID (required), --episodes N (1), --seed S (0), --max-steps M (1000),
+--   --opt key=value (repeatable; true/false and numbers are converted, the rest are strings), --help.
+-- The interpreter is WORLD_PYTHON (or LEEAI_PYTHON), else python3.
+import Leeai
+open Leeai
+open Leeai.World
+
+def prog : Cli.Prog :=
+  ⟨"world_gymenv", "A random policy on a Gymnasium environment (native or through the Python bridge).",
+   [Args.optionLong "env" "ID" "environment id, e.g. Pong-v4, Walker2d-v5, Humanoid-v5 (required)",
+    Args.optionLong "episodes" "N" "episodes (default 1)",
+    Args.optionLong "seed" "S" "random seed (default 0)",
+    Args.optionLong "max-steps" "M" "step limit per episode (default 1000)",
+    Args.optionLong "opt" "key=value" "an option for gymnasium.make (repeatable)"]⟩
+
+/-- One episode under the random policy: steps, return, whether it ended. -/
+def episode (e : Gym.GymEnv) : Nat → Nat → Float → Rng → IO (Except String (Nat × Float × Bool × Rng))
+  | 0, steps, ret, g => pure (.ok (steps, ret, false, g))
+  | k + 1, steps, ret, g => do
+    let (a, g) := Gym.randomAction e.actionSpace g
+    match ← e.step a with
+    | .error err => return .error err
+    | .ok r =>
+      if r.terminated || r.truncated then return .ok (steps + 1, ret + r.reward, true, g)
+      else episode e k (steps + 1) (ret + r.reward) g
+
+def runAll (p : Cli.Prog) (e : Gym.GymEnv) (episodes seed maxSteps : Nat) : IO Unit := do
+  let mut rows : List (List String) := [["episode", "steps", "return", "note"]]
+  let mut total := 0.0
+  let mut g := Rng.seed (seed + 1)
+  for ep in List.range episodes do
+    match ← e.reset (some (seed + ep)) with
+    | .error err => (p.fail err : IO Unit)
+    | .ok _ =>
+      match ← episode e maxSteps 0 0.0 g with
+      | .error err => (p.fail err : IO Unit)
+      | .ok (steps, ret, ended, g') =>
+        g := g'
+        total := total + ret
+        rows := rows ++ [[toString (ep + 1), toString steps, fmt ret 2, if ended then "" else "hit --max-steps"]]
+  IO.print (Cli.table "" rows)
+  let mean := if episodes == 0 then 0.0 else total / episodes.toFloat
+  IO.println s!"mean return {fmt mean 2} over {episodes} episodes"
+
+def main : IO Unit := do
+  let r ← prog.parse
+  let id ← Cli.requiredOpt prog r "env"
+  let episodes ← Cli.natOpt prog r "episodes" 1
+  let seed ← Cli.natOpt prog r "seed" 0
+  let maxSteps ← Cli.natOpt prog r "max-steps" 1000
+  let mut opts : List (String × String) := []
+  for kv in r.getAll "opt" do
+    match kv.splitOn "=" with
+    | [k, v] => opts := opts ++ [(k, v)]
+    | _ => (prog.fail ("--opt needs key=value, got `" ++ kv ++ "`") : IO Unit)
+  if id.startsWith "Pong" && !(opts.any (fun p => p.1 == "obs_type")) then opts := opts ++ [("obs_type", "ram")]
+  match ← Gym.make id opts seed with
+  | .error err => (prog.fail err : IO Unit)
+  | .ok e =>
+    IO.println s!"{e.id} ({if e.native then "native" else "gymnasium bridge"}): action space {e.actionSpace.describe}, observation shape {e.obsShape}"
+    runAll prog e episodes seed maxSteps
+    e.close
+-- args: --env CartPole-v1 --episodes 3
+-- expect: CartPole-v1 (native): action space Discrete(2), observation shape [4]

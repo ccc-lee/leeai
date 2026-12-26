@@ -52,4 +52,35 @@ def render (m : Map) (s : Nat) : String :=
   "\n".intercalate ((List.range m.nrow).map (fun r =>
     String.mk ((List.range m.ncol).map (fun c => if r * m.ncol + c == s then '@' else m.cell (r * m.ncol + c)))))
 
+/-! ## Value iteration: the optimal policy from the known model, no training -/
+
+/-- The cells action `a` can lead to from `s`, with their probabilities (slippery: the intended direction
+and the two perpendicular ones, 1/3 each). -/
+def moves (m : Map) (slippery : Bool) (s a : Nat) : List (Nat × Float) :=
+  if slippery then [0, 1, 2].map (fun k => (m.move s ((a + 3 + k) % 4), 1.0 / 3.0)) else [(m.move s a, 1.0)]
+
+/-- One Bellman backup: the action values (`s * 4 + a`) from the state values `v`. -/
+def backup (m : Map) (slippery : Bool) (gamma : Float) (v : Array Float) : Array Float :=
+  (Array.range (m.states * 4)).map (fun q =>
+    let s := q / 4
+    if m.terminal s then 0.0 else
+    (moves m slippery s (q % 4)).foldl (fun acc (p : Nat × Float) =>
+      let r := if m.cell p.1 == 'G' then 1.0 else 0.0
+      acc + p.2 * (r + (if m.terminal p.1 then 0.0 else gamma * v.getD p.1 0.0))) 0.0)
+
+def bestOf (q : Array Float) (s : Nat) : Nat :=
+  ([1, 2, 3].foldl (fun (b : Nat) a => if q.getD (s * 4 + a) 0.0 > q.getD (s * 4 + b) 0.0 then a else b) 0)
+
+/-- Value iteration (`iters` sweeps): the optimal action values. -/
+def valueIteration (m : Map) (slippery : Bool) (gamma : Float) (iters : Nat) : Array Float :=
+  let v := (List.range iters).foldl (fun (v : Array Float) _ =>
+    let q := backup m slippery gamma v
+    (Array.range m.states).map (fun s => q.getD (s * 4 + bestOf q s) 0.0)) (Array.mkArray m.states 0.0)
+  backup m slippery gamma v
+
+/-- The optimal policy (an action per cell), γ = 0.99. -/
+def optimalPolicy (m : Map) (slippery : Bool) : Array Nat :=
+  let q := valueIteration m slippery 0.99 500
+  (Array.range m.states).map (bestOf q)
+
 end Leeai.World.FrozenLake

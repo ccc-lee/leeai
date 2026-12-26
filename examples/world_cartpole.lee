@@ -1,0 +1,14 @@
+-- CartPole under the balancing controller, drawn (leanai's `lake exe cartpole`).
+-- leeai: expect-subset
+-- Run: lee build -o build/world_cartpole examples/world_cartpole.lee
+--      ./build/world_cartpole                       text animation in the terminal, 3 episodes
+--      ./build/world_cartpole --mode human          browser animation at http://127.0.0.1:8766/
+--      ./build/world_cartpole --mode none --episodes 5
+-- Options: --mode ansi|human|none, --episodes N, --port P, --seed S, --no-browser, --connections N, --help.
+import Leeai
+open Leeai.World
+
+def main : IO Unit := viewerMain "world_cartpole" "CartPole-v1" 8766
+-- args: --mode none --episodes 2
+-- expect: episode 1: 500 steps, return 500.0, held 500 steps!
+-- expect: episode 2: 500 steps, return 500.0, held 500 steps!

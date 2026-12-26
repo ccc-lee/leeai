@@ -1,0 +1,203 @@
+-- PPO on a Gymnasium environment, discrete or continuous actions (leanai's `world_ppo`; the trainer is
+-- Leeai.World.Ppo). Run from leeai's root:
+-- leeai: expect-subset
+--   lee build -o build/world_ppo examples/world_ppo.lee
+--   ./build/world_ppo --env CartPole-v1 --minutes 3                  train (default mode)
+--   ./build/world_ppo --env CartPole-v1 --mode eval --episodes 100   deterministic evaluation, no drawing
+--   ./build/world_ppo --env CartPole-v1 --mode play --episodes 3     deterministic playback, drawn every step
+--   ./build/world_ppo --env Pendulum-v1 --minutes 5                  continuous actions (gymnasium bridge)
+--   ./build/world_ppo --env FrozenLake-v1 --minutes 4 --no-obs-norm
+--   ./build/world_ppo --env Walker2d-v5 --minutes 30 --resume        continue from the checkpoint
+--   ./build/world_ppo --selftest                                     gradient check, discrete and continuous
+-- Training options: --minutes (10), --lr (3e-4, decayed linearly to 10% over the budget), --rollout (2048),
+--   --epochs (10), --minibatch (64), --hidden (64), --seed (0), --resume, --no-obs-norm,
+--   --save PATH (default data/weights/<env>_ppo.safetensors; saved once a minute and at the end).
+-- Playback draws native environments as text and opens gymnasium's window (render_mode=human) for the others.
+import Leeai
+open Leeai
+open Leeai.World
+open Leeai.World.Ppo
+
+def prog : Cli.Prog :=
+  ⟨"world_ppo", "PPO (tanh actor-critic, GAE, clipped ratio, observation and return normalization) on a Gymnasium environment.",
+   [Args.optionLong "env" "ID" "environment id (default CartPole-v1)",
+    Args.optionLong "mode" "MODE" "train (default), eval (deterministic, no drawing) or play (deterministic, drawn)",
+    Args.optionLong "minutes" "M" "time budget of this run (default 10)",
+    Args.optionLong "lr" "LR" "initial learning rate, decayed linearly to 10% (default 3e-4)",
+    Args.optionLong "rollout" "N" "environment steps per update (default 2048)",
+    Args.optionLong "epochs" "N" "passes over each rollout (default 10)",
+    Args.optionLong "minibatch" "N" "minibatch size (default 64)",
+    Args.optionLong "hidden" "N" "hidden-layer width (default 64)",
+    Args.optionLong "seed" "S" "random seed (default 0)",
+    Args.flagLong "resume" "continue from the checkpoint (same environment and --hidden)",
+    Args.flagLong "no-obs-norm" "do not normalize observations (FrozenLake's one-hot ones need none)",
+    Args.optionLong "save" "PATH" "checkpoint file (default data/weights/<env>_ppo.safetensors)",
+    Args.optionLong "episodes" "N" "episodes for eval (default 20) and play (default 3)",
+    Args.optionLong "opt" "key=value" "an option for gymnasium.make (repeatable)",
+    Args.flagLong "selftest" "check the loss's gradient against finite differences and exit"]⟩
+
+/-- `CartPole-v1` → `data/weights/cartpole_ppo.safetensors`. -/
+def defaultSave (id : String) : String :=
+  let base := ((id.splitOn "-v").getD 0 id).toLower.replace "/" "_"
+  "data/weights/" ++ base ++ "_ppo.safetensors"
+
+def mean (xs : Array Float) : Float := if xs.isEmpty then 0.0 else xs.foldl (· + ·) 0.0 / xs.size.toFloat
+
+/-! ## Self-test -/
+
+def randRows (n d : Nat) (g : Rng) : Array (Array Float) × Rng :=
+  (List.range n).foldl (fun (acc : Array (Array Float) × Rng) _ =>
+    let (r, g) := Rng.many Rng.normal d acc.2
+    (acc.1.push r, g)) (Array.empty, g)
+
+def selftest : IO Unit := do
+  let (m, st) := (Net.init 3 5 2).run 7
+  -- a less trivial point than the initial one: perturb every parameter
+  let (st, g) := (List.range st.size).foldl (fun (acc : Store × Rng) k =>
+    let p := acc.1.vals.getD k Array.empty
+    let (noise, g) := Rng.many Rng.normal p.size acc.2
+    ({ acc.1 with vals := acc.1.vals.set! k ((Array.range p.size).map (fun j => p.getD j 0.0 + 0.3 * noise.getD j 0.0)) }, g))
+    (st, Rng.seed 11)
+  let (obs, g) := randRows 6 3 g
+  let (acts, g) := randRows 6 2 g
+  let (lps, g) := Rng.many Rng.normal 6 g
+  let (adv, g) := Rng.many Rng.normal 6 g
+  let (ret, _) := Rng.many Rng.normal 6 g
+  let b : Batch 6 3 2 := ⟨rows (n := 6) (d := 3) obs, ⟨#[0, 1, 1, 0, 1, 0]⟩, rows (n := 6) (d := 2) acts,
+    Tensor.ofArray [6] (lps.map (fun x => -1.0 + 0.05 * x)), Tensor.ofArray [6] adv, Tensor.ofArray [6] ret⟩
+  for (name, disc) in [("discrete", true), ("continuous", false)] do
+    let err := gradCheck m disc st b 1e-6
+    IO.eprintln s!"{name}: largest gradient error (relative) {err}"
+    IO.println s!"selftest {name}: {if err < 1e-6 then "ok" else "FAILED"}"
+
+/-! ## Training -/
+
+def stepLine (s : State) (r : Rollout) (l lr runSec : Float) : String :=
+  let rets := r.finished.map (·.1)
+  let lens := r.finished.map (fun p => p.2.toFloat)
+  s!"update {s.updates}  steps {s.steps}  episodes {r.finished.size}  mean return {fmt (mean rets) 2}  " ++
+  s!"mean length {fmt (mean lens) 1}  loss {fmt l 4}  lr {fmt (lr * 1e4) 2}e-4  {fmt (runSec / 60.0) 2} min"
+
+/-- Saves when a minute has passed since `last`; the time of the last save. -/
+def maybeSave (path id : String) (h : Nat) (s : State) (now last : Nat) : IO Nat := do
+  if now - last ≥ 60000 then
+    saveCheckpoint path id h s
+    return now
+  return last
+
+/-- Updates until the time budget is spent (at most `fuel` of them). -/
+def trainLoop {i h o : Nat} (m : Net i h o) (e : Gym.GymEnv) (opt : Options) (path : String)
+    (t0 lastSave : Nat) (s : State) (c : Cursor) : Nat → IO State
+  | 0 => pure s
+  | fuel + 1 => do
+    let now ← IO.monoMsNow
+    let runSec := (now - t0).toFloat / 1000.0
+    let budget := opt.minutes * 60.0
+    if runSec ≥ budget then return s
+    let elapsed0 := s.elapsed
+    let (r, s, c) ← collect m e opt s c opt.rollout
+    let lr := opt.lr * (1.0 - 0.9 * Float.min 1.0 (runSec / budget))
+    let ((s, l), g) := update m e.actionSpace opt s r lr c.g
+    let now ← IO.monoMsNow
+    let dt := (now - t0).toFloat / 1000.0 - runSec
+    let s := { s with updates := s.updates + 1, elapsed := elapsed0 + dt }
+    IO.println (stepLine s r l lr ((now - t0).toFloat / 1000.0))
+    let lastSave ← maybeSave path e.id h s now lastSave
+    trainLoop m e opt path t0 lastSave s { c with g := g } fuel
+
+def resumeFrom (path id : String) (h : Nat) (s0 : State) : IO State := do
+  match ← loadCheckpoint path id h s0 with
+  | .ok s =>
+    IO.println s!"resuming from {path}: {s.updates} updates, {s.steps} steps, {fmt (s.elapsed / 60.0) 1} min trained"
+    return s
+  | .error err => (prog.fail err : IO State)
+
+def train {i h o : Nat} (m : Net i h o) (st0 : Store) (e : Gym.GymEnv) (opt : Options) (path : String) (resume : Bool) : IO Unit := do
+  let s0 : State := ⟨st0, Optim.new Method.adamDefault (Schedule.constant opt.lr), ObsNorm.init i, ObsNorm.init 1, 0.0, 0, 0⟩
+  let s ← if resume then resumeFrom path e.id h s0 else pure s0
+  let ob ← unwrap (← e.reset (some opt.seed))
+  let t0 ← IO.monoMsNow
+  let s ← trainLoop m e opt path t0 t0 s ⟨ob, 0, 0.0, 0.0, Rng.seed (opt.seed + 1 + s.updates)⟩ 100000000
+  saveCheckpoint path e.id h s
+  IO.println s!"saved {path} ({s.updates} updates, {s.steps} steps, {fmt (s.elapsed / 60.0) 1} min in all)"
+
+/-! ## Evaluation and playback -/
+
+def drawFrame (e : Gym.GymEnv) (delay : Nat) : IO Unit := do
+  IO.print "\x1b[2J\x1b[1;1H"
+  IO.println (← e.render)
+  IO.sleep delay
+
+def loadOrFail (path id : String) (h : Nat) (s0 : State) : IO State := do
+  match ← loadCheckpoint path id h s0 with
+  | .ok s => return s
+  | .error err => (prog.fail (err ++ " (train first: --mode train)") : IO State)
+
+def evalRun {i h o : Nat} (m : Net i h o) (st0 : Store) (e : Gym.GymEnv) (opt : Options) (path : String)
+    (episodes : Nat) (play : Bool) : IO Unit := do
+  let s0 : State := ⟨st0, Optim.new Method.adamDefault (Schedule.constant opt.lr), ObsNorm.init i, ObsNorm.init 1, 0.0, 0, 0⟩
+  let s ← loadOrFail path e.id h s0
+  let delay := if e.id.startsWith "FrozenLake" then 250 else 30
+  let draw : IO Unit := if play && e.native then drawFrame e delay else pure ()
+  let mut rets : Array Float := Array.empty
+  let mut lens : Array Float := Array.empty
+  for k in List.range episodes do
+    let (ret, len) ← episode m s.st e (some s.obsNorm) draw 100000 (some (opt.seed + 1000 + k))
+    rets := rets.push ret
+    lens := lens.push len.toFloat
+    if play then
+      IO.println s!"episode {k + 1}: return {fmt ret 2}, {len} steps"
+      IO.sleep 1000
+  let lo := rets.foldl Float.min 1.0e300
+  let hi := rets.foldl Float.max (-1.0e300)
+  IO.println s!"{e.id}, deterministic policy over {episodes} episodes: mean return {fmt (mean rets) 2} (min {fmt lo 2}, max {fmt hi 2}), mean length {fmt (mean lens) 1}"
+  if e.id.startsWith "FrozenLake" then
+    let m := if e.id == "FrozenLake8x8-v1" then FrozenLake.Map.default8 else FrozenLake.Map.default4
+    let env := frozenLake m true
+    let pol := FrozenLake.optimalPolicy m true
+    let best := successRate env (fun o g => (pol.getD (stateOf o) 0, g)) (Nat.max episodes 1000) (Rng.seed (opt.seed + 77))
+    IO.println s!"success rate {fmt (mean rets) 3}; the optimal policy (value iteration, no training) {fmt best 3}"
+
+/-! ## main -/
+
+def run (e : Gym.GymEnv) (mode : String) (opt : Options) (path : String) (resume : Bool) (episodes : Nat) : IO Unit := do
+  let i := e.obsShape.foldl (· * ·) 1
+  let o := outDim e.actionSpace
+  IO.println s!"{e.id} ({if e.native then "native" else "gymnasium bridge"}): observation {e.obsShape}, actions {e.actionSpace.describe}, hidden {opt.hidden}"
+  let (m, st) := (Net.init i opt.hidden o).run opt.seed
+  if mode == "train" then train m st e opt path resume
+  else evalRun m st e opt path episodes (mode == "play")
+
+def main : IO Unit := do
+  let r ← prog.parse
+  if r.flag "selftest" then
+    selftest
+    return
+  let id := r.getD "env" "CartPole-v1"
+  let mode ← Cli.choiceOpt prog r "mode" ["train", "eval", "play"] "train"
+  let minutes ← Cli.floatOpt prog r "minutes" 10.0
+  let lr ← Cli.floatOpt prog r "lr" 3e-4
+  let rollout ← Cli.natOpt prog r "rollout" 2048
+  let epochs ← Cli.natOpt prog r "epochs" 10
+  let minibatch ← Cli.natOpt prog r "minibatch" 64
+  let hidden ← Cli.natOpt prog r "hidden" 64
+  let seed ← Cli.natOpt prog r "seed" 0
+  let opt : Options := { minutes := minutes, lr := lr, rollout := Nat.max 1 rollout, epochs := epochs,
+    minibatch := Nat.max 1 minibatch, hidden := Nat.max 1 hidden, seed := seed, normObs := !(r.flag "no-obs-norm") }
+  let episodes ← Cli.natOpt prog r "episodes" (if mode == "play" then 3 else 20)
+  let path := r.getD "save" (defaultSave id)
+  let mut opts : List (String × String) := []
+  for kv in r.getAll "opt" do
+    match kv.splitOn "=" with
+    | [k, v] => opts := opts ++ [(k, v)]
+    | _ => (prog.fail ("--opt needs key=value, got `" ++ kv ++ "`") : IO Unit)
+  if id.startsWith "Pong" && !(opts.any (fun p => p.1 == "obs_type")) then opts := opts ++ [("obs_type", "ram")]
+  if mode == "play" && !(opts.any (fun p => p.1 == "render_mode")) then opts := opts ++ [("render_mode", "human")]
+  match ← Gym.make id opts opt.seed with
+  | .error err => (prog.fail err : IO Unit)
+  | .ok e =>
+    run e mode opt path (r.flag "resume") episodes
+    e.close
+-- args: --selftest
+-- expect: selftest discrete: ok
+-- expect: selftest continuous: ok
