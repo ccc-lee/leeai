@@ -5,8 +5,8 @@ repository，先以 workaround 處理，Lee 改好後再移除。
 
 | # | 需求 | 目前的 workaround | 狀態 |
 |---|---|---|---|
-| 1 | 不裝箱的浮點陣列（例如 `FloatArray`：連續的 `double`，`get`/`set`/`size`/`push`，唯一參照時就地更新，可以把指標交給 `@[extern_c]` 的 C 函數）。`Array Float` 每個元素都是一個裝箱的值，矩陣乘法在原生程式上約 160 ns／乘加（C 約 1 ns），VM 上約 4 µs | 用 `Array Float`；熱點之後以 C 核心（v0.7）處理 | 待 Lee |
-| 2 | `@[extern_c]` 能收發 `Array Float`（或 #1 的 `FloatArray`）與 `Array Nat`，讓 C 核心直接讀寫張量資料 | 尚無 | 待 Lee |
+| 1 | 不裝箱的浮點陣列（例如 `FloatArray`：連續的 `double`，`get`/`set`/`size`/`push`，唯一參照時就地更新，可以把指標交給 `@[extern_c]` 的 C 函數）。`Array Float` 每個元素都是一個裝箱的值，矩陣乘法在原生程式上約 160 ns／乘加（C 約 1 ns），VM 上約 4 µs | Lee 2.28.0 加入 `FloatArray`（core，連續 double，就地更新）。leeai 仍用 `Array Float`（2.28 上它也變快：64³ 矩陣乘法 6.5 → 1.9 ms；改用 `FloatArray` 的核心再降到 1.2 ms，逐位元相同），因為 leeai 仍支援 Lee 1.4.x 與 2.0，那裡沒有 `FloatArray`；要不要改用並要求 Lee ≥ 2.28 待使用者決定 | 已解決（Lee 2.28.0，2026-12-31）；leeai 尚未採用 |
+| 2 | `@[extern_c]` 能收發 `Array Float`（或 #1 的 `FloatArray`）與 `Array Nat`，讓 C 核心直接讀寫張量資料 | Lee 2.28.0：`@[extern_c]` 可收發 `FloatArray`（C 收 `const double *p, uint64_t len`，結果回傳 `malloc` 的 `double *` 與 `out_len`；純量 `Float` 與 `Array Nat` 還不行）。leeai 的 C 後端（v0.7）仍是產生整個 C 程式、經檔案交換資料，不受影響 | 浮點陣列已解決（Lee 2.28.0，2026-12-31），`Array Nat` 待 Lee；leeai 尚未採用 |
 | 3 | `lee test` 與 `lee.toml` 能指定 `--ffi` 的 C 檔，讓用到 C 核心的測試照常由 `lee test` 執行 | `test.sh` 另外以 `lee run --ffi` 執行 | 已解決（Lee 1.4.14：`lee test --ffi LIB`，`lee.toml` 的 `[ffi]` 區段 `run`／`build`）；C 後端（v0.7）還等 #1、#2 |
 | 4 | 安裝的 `lee`（PATH 上是 0.130.0，沒有 `lee self update`）落後於 Lee 1.2.0；需要發佈新版或讓舊版能更新 | 使用者以 `cargo install --git … --tag v1.3.0 lee` 裝了 1.3.0；`test.sh` 改用 PATH 上的 `lee` | 已解決（2026-12-25） |
 | 5 | `lee check` 停不下來：`do` 區塊裡外層 `for` 有 `let mut`，內層 `for` 的 `if` 更新兩個 `let mut`，結果型別是 4 維的 `Tensor`（重現：`doc/repro/hang_pool_grad.lee`；較簡單的版本不會卡） | 內層迴圈改成 `List.foldl`（`Tensor.poolArgmax`） | 已知問題（Lee 1.4.12：elaborator 效能，內層 `if` 更新兩個 `let mut` 時每多一個 `let` 約慢 3.5 倍，重現檔在 lee 的 doc/repro/slow_do_lets.lee；這裡已拆成小函數避開） |
