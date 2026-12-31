@@ -43,7 +43,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   compiling on `Store.recordTape` (nodes only, no values computed).
 - `World/`: `CartPole`, `FrozenLake` (pure), `Env` (`make`, `Handle` with `IO.Ref` and a render mode, `makeHandle`,
   JSON frames, `rollout`), `Agents` (Q-learning), `Pg` (REINFORCE, PPO on nn), `Gym` (closed loop: `Gym.make` → `GymEnv`,
-  native or through `scripts/gym_bridge.py` over TCP, since Lee has no pipes to a child (lee-requests #13); open-loop
+  native or through `scripts/gym_bridge.py`, a child process over stdin/stdout (`IO.Process.spawn`, `python3 -u`); open-loop
   `replay`), `WebAnim` (`render_mode=human`: page + `Std.WebSocket` animation, `viewerMain`), `Cli` (`Std.Args` with
   leanai's conventions), `Ppo` (`world_ppo`: discrete/continuous, checkpoints, `gradCheck`). Examples `world_*.lee`;
   test.sh's `-- args:` and `-- leeai: expect-subset` markers serve them.
@@ -69,9 +69,11 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
 - Tests: `tests/*.lee` with `-- expect:` lines (`lee test`, VM); `examples/*.lee` (training runs) are built
   natively by `test.sh` and must print their `-- expect:` lines (the spiral example takes ~30 s native, far
   longer on the debug VM). Print floats rounded (`Leeai.fmt`) so outputs are stable.
-- v1.0 (2026-12-26): everything through v0.33 is done. The library also checks under Lee 2.0 and 2.1 (`LEE=…/lee`); keep it
-  working on both 1.4.x and 2.0 (2.0's `rw` no longer closes goals by unfolding: add ` <;> rfl` if one fails, as `lee/scripts/fixrw.py --both` does; 2.1: a theorem takes only the `variable`s its statement mentions).
-- Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH: the released Lee 1.4.14 (tested), installed with
+- v1.0 (2026-12-26): everything through v0.33 is done. Since v1.2 (2026-12-31, user: only we use this project) leeai
+  needs Lee ≥ 2.52 (`FloatArray`, `IO.Process.spawn`); no compatibility with older Lee (`test.sh` checks the version).
+  Hot loops use `FloatArray` (`x.data.toFloatArray`, `FloatArray.replicate`, back with `⟨fa.data⟩`); keep each kernel's
+  summation order so results stay bit-identical to `Cpu`.
+- Run `./test.sh` before each commit (`LEE` defaults to `lee` on PATH, installed with
   `cargo install lee` (crates.io); `LEE=…/lee/target/debug/lee` tries the
   newest unreleased Lee, whose debug VM is much slower). Keep test sizes tiny; use `lee build` for anything heavy.
 - Memory (8 GB, the user's machine froze once): run heavy commands under `scripts/memcap.sh MB cmd…` (kills the
@@ -107,8 +109,7 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   joins that way. Never build a huge `List Char` (or other multi-million-element list): the runtime frees it
   recursively and overflows its stack (Bus error in `lee_free_shell`; lee-requests #12).
 - Shape equalities with variables (`numel [1, t * v] = numel [t, v]`): `show 1 * (t * v * 1) = t * (v * 1); ring`.
-- Before Lee 2.47, one big `def` with a long chain of `let`s and nested `if`s could make `lee check` use gigabytes
-  (lee-requests #5, fixed in 2.47): small helpers keep it fast on older Lee. `Array.replicate`/`Array.filterMap` do not exist (`Array.mkArray`, `filter` + `map`); there is no `HPow`.
+ `Array.replicate`/`Array.filterMap` do not exist (`Array.mkArray`, `filter` + `map`); there is no `HPow`.
 - In a multi-line structure literal or `{ s with … }`, each field line needs a trailing comma. A multi-line `#eval let …`
   does not parse: use a `def`.
 - `←` needs parentheses after `if` (`if (← e) then`) and cannot open a `match` inside a `let … :=` or a structure field

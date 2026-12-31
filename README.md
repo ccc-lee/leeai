@@ -6,10 +6,10 @@ AI written in [Lee](https://github.com/ccc-lee/lee): float tensors whose shapes 
 IR with automatic differentiation, an MLIR backend that compiles whole training runs (CPU, f32, and the Apple GPU
 through Metal Performance Shaders), and packages in the spirit of PyTorch, NumPy, R, scikit-learn, gym, scipy, networkx and sympy.
 
-- Version 1.0: every roadmap item through v0.33 is done; works with Lee 1.4.16, 2.0 and 2.1.
+- Version 1.2: every roadmap item through v0.33 is done; needs Lee 2.52.0 or newer (`cargo install lee`).
 - Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md)
 - What leeai needs from Lee: [doc/lee-requests.md](doc/lee-requests.md)
-- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 1.4.4 or newer; tested with 1.4.14). Every step runs under a memory cap
+- Tests: `./test.sh` (set `LEE` to the lee executable; Lee 2.52.0 or newer). Every step runs under a memory cap
   (`LEEAI_MEM_MB`, default 3000).
 
 ```lean
@@ -30,7 +30,7 @@ def b : Tensor [3, 2] := a.transpose
 | backend | `Mlir`, `Metal`, `Cpu` | tapes lowered to linalg/tensor/arith/math, run with `mlir-runner`; targets `cpu` (f64), `f32`, `mps`; a whole tape as generated Metal kernels on the Apple GPU, or as one generated C program (bit-identical to the interpreter) |
 | nn | `Nn/` | parameters, `Linear`, `Conv2d`, LeNet, LayerNorm, BatchNorm, GroupNorm, ResNet, embeddings, multi-head attention, Transformer, SGD/Adam/AdamW and schedules, training compiled to MLIR, safetensors and PyTorch `.pt`, Llama inference (SmolLM2) with a BPE tokenizer, DDPM |
 | rstat | `RStat/` | R's API: descriptive statistics, `summary`, 17 distributions (d/p/q/r), `t.test` and other tests printed like R, `aov`, `p.adjust`, `lm`, `prcomp` |
-| world | `World/` | gym-like environments (CartPole-v1, FrozenLake-v1), `make` with render modes (ansi, human: a browser animation over WebSocket, none), Q-learning, REINFORCE, PPO for discrete and continuous actions with checkpoints, any Gymnasium environment through a closed-loop TCP bridge |
+| world | `World/` | gym-like environments (CartPole-v1, FrozenLake-v1), `make` with render modes (ansi, human: a browser animation over WebSocket, none), Q-learning, REINFORCE, PPO for discrete and continuous actions with checkpoints, any Gymnasium environment through a Python child process |
 | plot | `Plot/` | R's base graphics (`plot`, `hist`, `barplot`, `boxplot`, `lines`, `abline`, `legend`, …) to SVG with R's `pretty` ticks, multi-panel pages, an offline interactive HTML page, a local viewer |
 | ml | `Ml/` | scikit-learn's API: metrics, scalers, datasets, linear/ridge/lasso/logistic regression, kNN, naive Bayes, decision trees, random forests, LinearSVC, k-means, PCA, cross-validation, grid search |
 | opt | `Opt/` | gradient descent and Adam with autograd gradients, hill climbing, simulated annealing, a genetic algorithm, simplex LP, branch-and-bound MILP (as scipy) |

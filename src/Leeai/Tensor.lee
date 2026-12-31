@@ -215,13 +215,16 @@ def addRow {m n : Nat} (t : Tensor [m, n]) (r : Tensor [n]) : Tensor [m, n] :=
 /-! ## Linear algebra -/
 
 /-- `[m, k] × [k, n] → [m, n]`. -/
-/-- `Σ_p a[ai + p] · b[p·n + bj]` over `k` terms, in order from 0.0 (matmul's summation order). -/
-def dotStride (a b : Array Float) (ai bj n : Nat) (acc : Float) : Nat → Nat → Float
+/-- `Σ_p a[ai + p] · b[p·n + bj]` over `k` terms, in order from 0.0 (matmul's summation order; `Cpu` keeps it). -/
+def dotStride (a b : FloatArray) (ai bj n : Nat) (acc : Float) : Nat → Nat → Float
   | 0, _ => acc
   | r + 1, p => dotStride a b ai bj n (acc + a.get! (ai + p) * b.get! (p * n + bj)) r (p + 1)
 
+/-- The operands are copied to unboxed `FloatArray`s once (O(mk + kn)) for the O(mkn) inner loops. -/
 def matmul {m k n : Nat} (a : Tensor [m, k]) (b : Tensor [k, n]) : Tensor [m, n] :=
-  ⟨(Array.range (m * n)).map (fun q => dotStride a.data b.data ((q / n) * k) (q % n) n 0.0 k 0)⟩
+  let fa := a.data.toFloatArray
+  let fb := b.data.toFloatArray
+  ⟨(Array.range (m * n)).map (fun q => dotStride fa fb ((q / n) * k) (q % n) n 0.0 k 0)⟩
 
 /-- Batched matrix product. -/
 def bmm {bs m k n : Nat} (a : Tensor [bs, m, k]) (b : Tensor [bs, k, n]) : Tensor [bs, m, n] :=
@@ -314,7 +317,9 @@ def conv2d {n c h w o kh kw : Nat} (stride pad : Nat) (x : Tensor [n, c, h, w])
     Tensor [n, o, convOut h kh stride pad, convOut w kw stride pad] := Id.run do
   let oh := convOut h kh stride pad
   let ow := convOut w kw stride pad
-  let mut y : Array Float := Array.mkArray (n * o * oh * ow) 0.0
+  let fx := x.data.toFloatArray
+  let fw := wt.data.toFloatArray
+  let mut y : FloatArray := FloatArray.replicate (n * o * oh * ow) 0.0
   for b in List.range n do
     for f in List.range o do
       for i in List.range oh do
@@ -327,10 +332,10 @@ def conv2d {n c h w o kh kw : Nat} (stride pad : Nat) (x : Tensor [n, c, h, w])
                 for v in List.range kw do
                   let q := j * stride + v
                   if pad ≤ q ∧ q < w + pad then
-                    acc := acc + x.data.get! (((b * c + ch) * h + (r - pad)) * w + (q - pad))
-                      * wt.data.get! (((f * c + ch) * kh + u) * kw + v)
+                    acc := acc + fx.get! (((b * c + ch) * h + (r - pad)) * w + (q - pad))
+                      * fw.get! (((f * c + ch) * kh + u) * kw + v)
           y := y.set! (((b * o + f) * oh + i) * ow + j) acc
-  return ⟨y⟩
+  return ⟨y.data⟩
 
 /-- The gradient of `conv2d` with respect to its input. -/
 def conv2dGradInput {n c h w o kh kw : Nat} (stride pad : Nat)
@@ -338,12 +343,14 @@ def conv2dGradInput {n c h w o kh kw : Nat} (stride pad : Nat)
     (wt : Tensor [o, c, kh, kw]) : Tensor [n, c, h, w] := Id.run do
   let oh := convOut h kh stride pad
   let ow := convOut w kw stride pad
-  let mut dx : Array Float := Array.mkArray (n * c * h * w) 0.0
+  let fdy := dy.data.toFloatArray
+  let fw := wt.data.toFloatArray
+  let mut dx : FloatArray := FloatArray.replicate (n * c * h * w) 0.0
   for b in List.range n do
     for f in List.range o do
       for i in List.range oh do
         for j in List.range ow do
-          let g := dy.data.get! (((b * o + f) * oh + i) * ow + j)
+          let g := fdy.get! (((b * o + f) * oh + i) * ow + j)
           for ch in List.range c do
             for u in List.range kh do
               let r := i * stride + u
@@ -352,8 +359,8 @@ def conv2dGradInput {n c h w o kh kw : Nat} (stride pad : Nat)
                   let q := j * stride + v
                   if pad ≤ q ∧ q < w + pad then
                     let k := ((b * c + ch) * h + (r - pad)) * w + (q - pad)
-                    dx := dx.set! k (dx.get! k + g * wt.data.get! (((f * c + ch) * kh + u) * kw + v))
-  return ⟨dx⟩
+                    dx := dx.set! k (dx.get! k + g * fw.get! (((f * c + ch) * kh + u) * kw + v))
+  return ⟨dx.data⟩
 
 /-- The gradient of `conv2d` with respect to its weight. -/
 def conv2dGradWeight {n c h w o kh kw : Nat} (stride pad : Nat) (x : Tensor [n, c, h, w])
@@ -361,12 +368,14 @@ def conv2dGradWeight {n c h w o kh kw : Nat} (stride pad : Nat) (x : Tensor [n, 
     Tensor [o, c, kh, kw] := Id.run do
   let oh := convOut h kh stride pad
   let ow := convOut w kw stride pad
-  let mut dw : Array Float := Array.mkArray (o * c * kh * kw) 0.0
+  let fx := x.data.toFloatArray
+  let fdy := dy.data.toFloatArray
+  let mut dw : FloatArray := FloatArray.replicate (o * c * kh * kw) 0.0
   for b in List.range n do
     for f in List.range o do
       for i in List.range oh do
         for j in List.range ow do
-          let g := dy.data.get! (((b * o + f) * oh + i) * ow + j)
+          let g := fdy.get! (((b * o + f) * oh + i) * ow + j)
           for ch in List.range c do
             for u in List.range kh do
               let r := i * stride + u
@@ -375,8 +384,8 @@ def conv2dGradWeight {n c h w o kh kw : Nat} (stride pad : Nat) (x : Tensor [n, 
                   let q := j * stride + v
                   if pad ≤ q ∧ q < w + pad then
                     let k := ((f * c + ch) * kh + u) * kw + v
-                    dw := dw.set! k (dw.get! k + g * x.data.get! (((b * c + ch) * h + (r - pad)) * w + (q - pad)))
-  return ⟨dw⟩
+                    dw := dw.set! k (dw.get! k + g * fx.get! (((b * c + ch) * h + (r - pad)) * w + (q - pad)))
+  return ⟨dw.data⟩
 
 /-- Max pooling with a `k × k` window and stride `k`. -/
 def maxPool2d {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w]) :
@@ -391,7 +400,7 @@ def maxPool2d {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w]) :
       Float.max m (x.flat ((bc * h + i * k + t / k) * w + j * k + t % k))) (-Float.inf))
 
 /-- The flat input index of the first maximum in output window `q` of a
-`k × k` pooling with stride `k`. -/
+`k × k` pooling with stride `k` (also used by `Op.jvp`). -/
 def poolArgmax (a : Array Float) (h w k q : Nat) : Nat :=
   let oh := h / k
   let ow := w / k
@@ -410,11 +419,11 @@ def maxPool2dGrad {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w])
     (dy : Tensor [n, c, h / k, w / k]) : Tensor [n, c, h, w] := Id.run do
   let oh := h / k
   let ow := w / k
-  let mut dx : Array Float := Array.mkArray (n * c * h * w) 0.0
+  let mut dx : FloatArray := FloatArray.replicate (n * c * h * w) 0.0
   for q in List.range (n * c * oh * ow) do
     let best := poolArgmax x.data h w k q
     dx := dx.set! best (dx.get! best + dy.data.get! q)
-  return ⟨dx⟩
+  return ⟨dx.data⟩
 
 /-- Average pooling with a `k × k` window and stride `k`. -/
 def avgPool2d {n c h w : Nat} (k : Nat) (x : Tensor [n, c, h, w]) :

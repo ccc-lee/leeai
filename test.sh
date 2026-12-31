@@ -7,7 +7,7 @@
 # is missing (data/ is downloaded by scripts/, not committed). `-- args: …` gives the example's command-line
 # arguments for the test run; with `-- leeai: expect-subset` the expected lines must appear in order in its
 # output (which may print more), otherwise the output must be exactly the expected lines.
-# LEE: the lee executable (default: lee on PATH, Lee 1.4.4 or newer; tested with 1.4.14).
+# LEE: the lee executable (default: lee on PATH; Lee 2.52.0 or newer: FloatArray, IO.Process.spawn).
 # Memory (8 GB machine): every step runs under scripts/memcap.sh, which kills it when it and its children
 # use more than LEEAI_MEM_MB megabytes (default 3000); `lee test` runs LEEAI_JOBS files at a time (default 2).
 set -e
@@ -21,7 +21,11 @@ cap() { scripts/memcap.sh "$MEM" "$@"; }
 # the lines of $1 appear in $2 in order
 subset() { awk 'NR==FNR { w[++n] = $0; next } i < n && $0 == w[i + 1] { i++ } END { exit (i < n) }' "$1" "$2"; }
 all=0; [ "$1" = "--all" ] && { all=1; shift; }
-echo "using $("$LEE" --version)"
+ver=$("$LEE" --version)
+echo "using $ver"
+# Lee 2.52 or newer
+echo "$ver" | awk '{ split($2, v, "."); exit !(v[1] > 2 || (v[1] == 2 && v[2] >= 52)) }' ||
+  { echo "leeai needs Lee 2.52.0 or newer (cargo install lee)" >&2; exit 1; }
 cap "$LEE" check
 cap "$LEE" test -j "$JOBS" "$@"
 fail=0

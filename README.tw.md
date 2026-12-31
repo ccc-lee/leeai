@@ -6,10 +6,10 @@
 編譯成一支程式的 MLIR 後端（CPU、f32，以及經 Metal Performance Shaders 用 Apple GPU），還有仿照 PyTorch、NumPy、R、
 scikit-learn、gym、scipy、networkx 與 sympy 的套件。
 
-- 版本 1.0：路線圖到 v0.33 全部完成；可用 Lee 1.4.16、2.0 與 2.1。
+- 版本 1.2：路線圖到 v0.33 全部完成；需要 Lee 2.52.0 以上（`cargo install lee`）。
 - 路線圖：[doc/roadmap.md](doc/roadmap.md)
 - leeai 需要 Lee 提供的功能：[doc/lee-requests.md](doc/lee-requests.md)
-- 測試：`./test.sh`（用 `LEE` 指定 lee 執行檔；需要 Lee 1.4.4 以上，已用 1.4.14 測試）。每一步都有記憶體上限（`LEEAI_MEM_MB`，預設 3000）。
+- 測試：`./test.sh`（用 `LEE` 指定 lee 執行檔；需要 Lee 2.52.0 以上）。每一步都有記憶體上限（`LEEAI_MEM_MB`，預設 3000）。
 
 ```lean
 import Leeai
@@ -29,7 +29,7 @@ def b : Tensor [3, 2] := a.transpose
 | 後端 | `Mlir`、`Metal`、`Cpu` | 磁帶降到 linalg／tensor／arith／math，用 `mlir-runner` 執行；目標 `cpu`（f64）、`f32`、`mps`；把整張磁帶變成自己產生的 Metal kernel 在 Apple GPU 上跑，或產生成一個 C 程式（與直譯器逐位元相同） |
 | nn | `Nn/` | 參數、`Linear`、`Conv2d`、LeNet、LayerNorm、BatchNorm、GroupNorm、ResNet、嵌入、多頭注意力、Transformer、SGD／Adam／AdamW 與學習率排程、編譯成 MLIR 的訓練、safetensors 與 PyTorch `.pt`、Llama 推論（SmolLM2）與 BPE 分詞器、DDPM |
 | rstat | `RStat/` | 照 R 的 API：敘述統計、`summary`、17 種分佈（d/p/q/r）、印得和 R 一樣的 `t.test` 等檢定、`aov`、`p.adjust`、`lm`、`prcomp` |
-| world | `World/` | 像 gym 的環境（CartPole-v1、FrozenLake-v1）、有 render 模式的 `make`（ansi、human：經 WebSocket 的瀏覽器動畫、none）、Q-learning、REINFORCE、支援離散與連續動作並可存檔的 PPO、經閉迴路 TCP 橋接使用任何 Gymnasium 環境 |
+| world | `World/` | 像 gym 的環境（CartPole-v1、FrozenLake-v1）、有 render 模式的 `make`（ansi、human：經 WebSocket 的瀏覽器動畫、none）、Q-learning、REINFORCE、支援離散與連續動作並可存檔的 PPO、經 Python 子行程使用任何 Gymnasium 環境 |
 | plot | `Plot/` | R 的 base graphics（`plot`、`hist`、`barplot`、`boxplot`、`lines`、`abline`、`legend` 等）輸出 SVG，用 R 的 `pretty` 刻度，可多圖一頁，可輸出離線互動 HTML，並有本機檢視器 |
 | ml | `Ml/` | scikit-learn 的 API：指標、標準化、資料集、線性／ridge／lasso／邏輯迴歸、kNN、單純貝氏、決策樹、隨機森林、LinearSVC、k-means、PCA、交叉驗證、grid search |
 | opt | `Opt/` | 用自動微分梯度的梯度下降與 Adam、爬山法、模擬退火、遺傳演算法、單形法線性規劃、分支定界整數規劃（對照 scipy） |

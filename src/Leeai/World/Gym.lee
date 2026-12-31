@@ -3,14 +3,12 @@
 - Closed loop: `make id options seed` gives a `GymEnv` (`reset`, `step (.discrete a | .continuous xs)`,
   `close`, `actionSpace`, `obsShape`), as leanai's `World.Gym.make`. CartPole-v1 and FrozenLake-v1 are native
   (FrozenLake's observation is one-hot, `is_slippery` is an option); any other id goes to Python's gymnasium
-  through `scripts/gym_bridge.py`. Lee cannot talk to a child through pipes (lee-requests #13), so the bridge
-  is started in the background, listens on a local TCP port (written to a file) and speaks one JSON object
-  per line over `Std.Net`. The interpreter is `WORLD_PYTHON`, else `LEEAI_PYTHON`, else `python3`; the
+  through `scripts/gym_bridge.py`, a child process (`IO.Process.spawn`, `python3 -u`) that answers one JSON
+  object per line on its stdin with one on its stdout. The interpreter is `WORLD_PYTHON`, else `LEEAI_PYTHON`, else `python3`; the
   script is `LEEAI_GYM_BRIDGE`, else `scripts/gym_bridge.py` (run from the repository root).
 - Open loop: `replay` runs an action sequence in gymnasium (one batch process) from a given initial state
   and returns its observations, rewards and termination flags, for comparing leeai's environments with the
   reference. -/
-import Std.Net
 import Std.Json
 import Leeai.World.Env
 
@@ -112,27 +110,11 @@ def makeNative (e : Env) (seed : Nat) : IO GymEnv := do
   return { id := e.name, actionSpace := e.actionSpace, obsShape := [n], native := true,
            reset := reset, step := step, render := h.ansiFrame, close := pure () }
 
-/-- The bridge's connection: the socket and the bytes read past the last line. -/
+/-- The bridge: a child process speaking JSON lines. -/
 structure Bridge where
-  sock : Net.Socket
-  buf : IO.Ref (Array UInt8)
-
-def findNewline (b : Array UInt8) : Option Nat := b.toList.findIdx? (· == 10)
-
-/-- The next line from the bridge (without the newline). -/
-partial def Bridge.recvLine (b : Bridge) : IO (Except String String) := do
-  let buf ← b.buf.get
-  match findNewline buf with
-  | some i =>
-    b.buf.set (buf.extract (i + 1) buf.size)
-    return .ok (Utf8.decodeLossy (buf.extract 0 i))
-  | none =>
-    match ← b.sock.recv 65536 with
-    | .error e => return .error (toString e)
-    | .ok chunk =>
-      if chunk.isEmpty then return .error "the gymnasium bridge closed the connection"
-      b.buf.set (buf ++ chunk)
-      b.recvLine
+  child : IO.Process.Child
+  /-- How it was started, for error messages. -/
+  cmd : String
 
 /-- A JSON number as a float. -/
 def numFloat (n : JsonNumber) : Float :=
@@ -149,17 +131,23 @@ def jBool (j : Option Json) : Bool := ((j.bind Json.getBool?)).getD false
 
 /-- Sends one request line and reads the answer (`ok: false` becomes the error). -/
 def Bridge.request (b : Bridge) (req : String) : IO (Except String Json) := do
-  match ← b.sock.sendString (req ++ "\n") with
-  | .error e => return .error (toString e)
+  match ← b.child.write (req ++ "\n") with
+  | .error e => return .error ("the gymnasium bridge (" ++ b.cmd ++ ") is gone: " ++ toString e)
   | .ok _ =>
-    match ← b.recvLine with
-    | .error e => return .error e
-    | .ok line =>
-      match Json.parse line with
-      | .error e => return .error ("bad answer from the bridge: " ++ e)
-      | .ok j =>
-        if jBool (j.get? "ok") then return .ok j
-        else return .error (((j.get? "error").bind Json.getStr?).getD line)
+    let line ← b.child.getLine
+    if line.isEmpty then return .error ("the gymnasium bridge (" ++ b.cmd ++ ") exited; see its message above")
+    match Json.parse line.trim with
+    | .error e => return .error ("bad answer from the bridge: " ++ e)
+    | .ok j =>
+      if jBool (j.get? "ok") then return .ok j
+      else return .error (((j.get? "error").bind Json.getStr?).getD line)
+
+/-- Ends the bridge: `close`, then its stdin, then waits for it. -/
+def Bridge.stop (b : Bridge) : IO Unit := do
+  let _ ← b.request "{\"op\":\"close\"}"
+  b.child.closeStdin
+  let _ ← b.child.wait
+  pure ()
 
 /-- The action space in a `make` answer. -/
 def spaceOf (j : Option Json) : Space :=
@@ -197,50 +185,15 @@ def bridgePython : IO String := do
 def bridgeScript : IO String := do
   return (← IO.getEnv "LEEAI_GYM_BRIDGE").getD "scripts/gym_bridge.py"
 
-def shQuote (s : String) : String := "'" ++ s.replace "'" "'\\''" ++ "'"
-
-/-- Waits for the bridge's port file (up to `tries` × 50 ms). -/
-def waitPort (f : String) : Nat → IO (Option Nat)
-  | 0 => pure none
-  | k + 1 => do
-    if (← IO.FS.exists f) then
-      match ← IO.FS.readFile f with
-      | .ok s => return s.trim.toNat?
-      | .error _ => waitPort f k
-    else
-      IO.sleep 50
-      waitPort f k
-
-/-- Starts the bridge and connects to it. -/
+/-- Starts the bridge (`python -u script`). -/
 def startBridge : IO (Except String Bridge) := do
   let py ← bridgePython
   let script ← bridgeScript
   if !(← IO.FS.exists script) then
     return .error ("the gymnasium bridge " ++ script ++ " is missing (run from leeai's root, or set LEEAI_GYM_BRIDGE)")
-  let tmp := ((← IO.getEnv "TMPDIR").getD "/tmp")
-  let base := Path.join tmp ("leeai-gym-" ++ toString (← IO.monoNanosNow))
-  let pf := base ++ ".port"
-  let log := base ++ ".log"
-  let cmd := shQuote py ++ " " ++ shQuote script ++ " --port-file " ++ shQuote pf ++
-    " </dev/null >/dev/null 2>" ++ shQuote log ++ " &"
-  match ← IO.Process.output { cmd := "sh", args := ["-c", cmd], stdin := "", cwd := none } with
-  | .error e => return .error (toString e)
-  | .ok _ =>
-    match ← waitPort pf 1200 with
-    | none =>
-      let r ← IO.FS.readFile log
-      let msg := match r with
-        | .ok s => s
-        | .error _ => ""
-      return .error ("the gymnasium bridge did not start (" ++ py ++ "): " ++ msg.trim)
-    | some port =>
-      let _ ← IO.FS.removeFile pf
-      match ← Net.connect "127.0.0.1" port with
-      | .error e => return .error (toString e)
-      | .ok sock =>
-        let _ ← IO.FS.removeFile log
-        let buf ← IO.mkRef Array.empty
-        return .ok ⟨sock, buf⟩
+  match ← IO.Process.spawn { cmd := py, args := ["-u", script] } with
+  | .error e => return .error ("cannot start " ++ py ++ ": " ++ toString e)
+  | .ok c => return .ok ⟨c, py ++ " -u " ++ script⟩
 
 /-- A gymnasium environment through the bridge. -/
 def makeBridge (id : String) (opts : List (String × String)) (seed : Nat) : IO (Except String GymEnv) := do
@@ -251,7 +204,7 @@ def makeBridge (id : String) (opts : List (String × String)) (seed : Nat) : IO 
       ",\"seed\":" ++ toString seed ++ "}"
     match ← b.request req with
     | .error e =>
-      b.sock.close
+      b.stop
       return .error e
     | .ok j =>
       let reset := fun (s : Option Nat) => (do
@@ -267,9 +220,7 @@ def makeBridge (id : String) (opts : List (String × String)) (seed : Nat) : IO 
         | .ok j =>
           return .ok ⟨jFloats (j.get? "obs"), jFloat ((j.get? "reward").getD .null),
             jBool (j.get? "terminated"), jBool (j.get? "truncated")⟩ : IO (Except String StepResult))
-      let close := (do
-        let _ ← b.request "{\"op\":\"close\"}"
-        b.sock.close : IO Unit)
+      let close := b.stop
       return .ok { id := id, actionSpace := spaceOf (j.get? "action_space"), obsShape := jNats (j.get? "obs_shape"),
                    native := false, reset := reset, step := step, render := pure "", close := close }
 

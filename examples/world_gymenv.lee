@@ -1,5 +1,5 @@
 -- A random policy on any Gymnasium environment (leanai's `lake exe gymenv`): CartPole-v1 and FrozenLake-v1
--- are native, every other id runs in Python's gymnasium through the TCP bridge scripts/gym_bridge.py
+-- are native, every other id runs in Python's gymnasium through scripts/gym_bridge.py, a child process
 -- (needs gymnasium; mujoco for Walker2d/Humanoid, ale-py for Pong). Run from leeai's root:
 -- leeai: expect-subset
 --   lee build -o build/world_gymenv examples/world_gymenv.lee

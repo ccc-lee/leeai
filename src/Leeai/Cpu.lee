@@ -9,7 +9,8 @@ each still summed over k in the interpreter's order; `sumAxis`, `scatterRows`, `
 `maxPoolBack` scatter like the interpreter; the rest gather over the output element (as
 `Leeai.Metal`'s kernels do).
 
-There is no FFI (lee-requests #1/#2): `runStats` writes `base.c` and the leaves' and constants'
+The generated program is a separate process (the tape changes per model, so it is compiled at run time
+rather than linked through `@[extern_c]`): `runStats` writes `base.c` and the leaves' and constants'
 values as little-endian `f64`s to `base.data`, builds `base.bin` with the system clang (`-O3
 -march=native`, falling back to `-O2`) only when the source text changed, runs it, and reads the
 outputs back from `base.out` (the same binary format). -/

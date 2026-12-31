@@ -90,6 +90,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 | v0.33 | anim（`sci/anim`，像 manim；`Anim/`）：場景由物件（文字、線段、箭頭、圓、矩形、多邊形、折線、點、函數圖形、座標軸）與時間軸組成，動畫有 fadeIn／fadeOut／create／write／shift／moveTo／scaleTo／rotateBy／indicate／transformTo（弧長重取樣的點集變形），可同時播放，有緩動函數；`sample` 取任一時刻的狀態，`renderFrameSvg` 輸出靜態幀，`renderSvg` 輸出單檔 SMIL 動畫 SVG，`writeFrames` 逐幀輸出（可交給 ffmpeg）；`tests/anim.lee` 移植原本的全部檢查，`examples/anim_pythagoras.lee` 是 14 秒的畢氏定理動畫 | ✅ |
 | v1.0 | 確定：v0.1–v0.33 全部完成；整體驗收都達成（LeNet、ResNet、Transformer、字元級 GPT、DDPM 收斂；SmolLM2-135M 與 transformers 輸出相同 token；`examples/backends_train.lee` 同一個 MLP 在直譯器、C 後端（逐位元相同）與 MLIR（1e-9）上訓練出相同結果；rstat、ml、world、opt、graph、sym 與 R／scikit-learn／gymnasium／scipy／networkx／sympy 相同；每個子套件都有測試與範例，opt、graph、sym 補上 `opt_demo`、`graph_demo`、`sym_demo`）；`lee.toml` 版本 1.0.0；以 Lee 1.4.16 跑完整測試，整個函式庫（含 `Cpu`、`Metal`）也通過 Lee 2.0.0 的 `lee check`，證明不必改（2.0 的 `rw` 改變沒有影響） | ✅ |
 | v1.1 | world 範例補齊（使用者要求「leanai 的 ai/world 範例 leeai 也都要有」）：`world_demo`（文字軌跡）、`world_random`（隨機策略表格）、`world_cartpole`／`world_frozenlake`（`--mode ansi\|human\|none`；human 是 `Std.WebSocket` 的瀏覽器動畫，按鈕 restart／pause／slow／fast，每個連線各自的環境；預設策略是封閉解：CartPole 平衡控制器、FrozenLake 價值迭代的最佳策略，成功率 0.74）、`world_gymenv`（任何 Gymnasium 環境：Lee 2.9 仍沒有子行程管線，改由 `scripts/gym_bridge.py` 在背景監聽 TCP，Lee 以 `Std.Net` 閉迴路驅動；Pong-v4、Walker2d-v5、Humanoid-v5 可用）、`world_ppo`（離散與連續動作、GAE、裁切比例、觀測與回報正規化、時間預算、每分鐘存檔與 `--resume`、eval／play、`--selftest` 梯度檢查相對誤差 3e-10；CartPole 1.2 分鐘達 500 步、評估 100/100；FrozenLake 12 分鐘 0.59）；新模組 `World/{WebAnim,Cli,Ppo}.lee`，`Env` 加 render 模式；`Tensor.matmul` 改成遞迴內積，快 2 倍且逐位元相同；`test.sh` 加 `-- args:` 與 `-- leeai: expect-subset`；`tests/world2.lee` | ✅ |
+| v1.2 | 要求 Lee ≥ 2.52（使用者：「不用要求向上相容」）：`World.Gym` 的橋接改用 `IO.Process.spawn`（`python3 -u scripts/gym_bridge.py`，stdin/stdout 一行一個 JSON；不再有 TCP、埠號檔、背景 shell）；`matmul`、`conv2d`、`conv2dGradInput`、`conv2dGradWeight`、`maxPool2dGrad` 的內迴圈改用 `FloatArray`（逐位元相同；64³ matmul 1.85 → 1.42 ms，conv 前向加兩個梯度約快 2.8 倍）；`test.sh` 檢查 Lee 版本；lee-requests #1、#2、#5、#13 的替代做法移除 | ✅ |
 
 **驗收**（整體）：LeNet、小 ResNet、小 Transformer、字元級 GPT、DDPM 都能訓練並收斂；SmolLM2-135M 推論與
 參考實作輸出相同的 token；同一個 MLP 在 C 後端與 MLIR 後端上訓練出相同的結果（誤差內）；rstat、ml、world 的結果
@@ -99,6 +100,7 @@ nn 的程式維持在 `Leeai` 命名空間（既有程式不必改），其他�
 
 | 日期 | 決定 |
 |---|---|
+| 2026-12-31 | 不再相容舊版 Lee（使用者：「不用要求向上相容，沒關係。我們這個專案只有我們在用」）：要求 Lee ≥ 2.52，採用 `FloatArray` 與 `IO.Process.spawn`，移除為舊版保留的替代做法 |
 | 2026-12-26 | v1.0 確定（目標「一版接一版直到 v0.x 全部完成，然後進 v1.0」）：v0.7 C 後端與 v0.29 GPU 不再等 Lee 的 FFI 或安裝 IREE，改為產生 C／MSL 原始碼、以系統 clang 與 Metal 編譯、經檔案交換資料；同時支援 Lee 1.4.x 與 2.0 |
 | 2026-12-25 | leeai 成立，接手 Lee roadmap1.x 原 v1.10、v1.11 與 M13 的 AI 工作；Lee 的 `Std.Tensor`、`Std.TensorAD`、`Std.AD`、`Std.Nn` 留在 Lee 當範例 |
 | 2026-12-25 | 張量用 `Array Float` 連續儲存、形狀只在型別（不在執行時期另存）；元素個數的不變量由建構函數維持（`Tensor.mk` 只在本模組使用） |
