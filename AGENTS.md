@@ -107,8 +107,8 @@ backends (C/CPU first, MLIR later) and a neural-network library. Roadmap and ver
   joins that way. Never build a huge `List Char` (or other multi-million-element list): the runtime frees it
   recursively and overflows its stack (Bus error in `lee_free_shell`; lee-requests #12).
 - Shape equalities with variables (`numel [1, t * v] = numel [t, v]`): `show 1 * (t * v * 1) = t * (v * 1); ring`.
-- One big `def` with a long chain of `let`s and nested `if`s can make `lee check` use gigabytes: split it into small
-  helpers. `Array.replicate`/`Array.filterMap` do not exist (`Array.mkArray`, `filter` + `map`); there is no `HPow`.
+- Before Lee 2.47, one big `def` with a long chain of `let`s and nested `if`s could make `lee check` use gigabytes
+  (lee-requests #5, fixed in 2.47): small helpers keep it fast on older Lee. `Array.replicate`/`Array.filterMap` do not exist (`Array.mkArray`, `filter` + `map`); there is no `HPow`.
 - In a multi-line structure literal or `{ s with … }`, each field line needs a trailing comma. A multi-line `#eval let …`
   does not parse: use a `def`.
 - `←` needs parentheses after `if` (`if (← e) then`) and cannot open a `match` inside a `let … :=` or a structure field
